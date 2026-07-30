@@ -70,9 +70,11 @@ Required constraints and indexes:
 - A request operation can represent each selected team only once.
 - A resolution operation can resolve only one queue entry.
 - A promoted registration can resolve only one queue entry.
-- A promoted row must reference a registration and resolution metadata.
+- A promoted row requires resolution metadata and references its registration
+  when promotion occurs. If that registration is later deleted, the foreign key
+  may set `registration_id` to `NULL` while the promotion audit remains.
 - Withdrawn and removed rows require resolution metadata and no registration.
-- Waiting rows cannot contain resolution metadata.
+- Waiting rows cannot contain resolution metadata, including a resolver.
 - FIFO lookup index on tournament, status, and queue position.
 - Row-level security enabled with no direct browser privileges.
 

@@ -28,6 +28,8 @@
 - Create: `src/lib/db/waitlist-schema.test.ts`
 - Create: `supabase/migrations/20260730010000_tournament_waitlists.sql`
 - Modify: `scripts/database/verify-catalog.sql`
+- Create: `scripts/database/verify-waitlist-schema.ts`
+- Modify: `scripts/database/verify-clean-bootstrap.sh`
 - Modify: `scripts/database/catalog-fingerprint.sql`
 - Modify: `scripts/database/expected-production-catalog.txt`
 
@@ -96,8 +98,10 @@ registrationDeadline: timestamp("registration_deadline", {
 Define `tournamentWaitlistEntries` with UUID identity,
 `bigserial("queue_position", { mode: "number" })`, request/resolution metadata,
 and a nullable promoted registration ID. Add checks for positive capacity and
-consistent waiting/promoted/withdrawn/removed states. Add the four partial
-indexes named above.
+consistent waiting/promoted/withdrawn/removed states. Waiting rows must not
+contain resolver metadata. A promoted row requires resolution metadata, but its
+registration ID may later become null when the registration is deleted. Add the
+four partial indexes named above.
 
 - [ ] **Step 4: Add the forward-only migration**
 
@@ -133,6 +137,7 @@ CREATE TABLE public.tournament_waitlist_entries (
     (
       status = 'waiting'
       AND resolved_at IS NULL
+      AND resolved_by_user_id IS NULL
       AND resolution_operation_id IS NULL
       AND registration_id IS NULL
     )
@@ -140,7 +145,6 @@ CREATE TABLE public.tournament_waitlist_entries (
       status = 'promoted'
       AND resolved_at IS NOT NULL
       AND resolution_operation_id IS NOT NULL
-      AND registration_id IS NOT NULL
     )
     OR (
       status IN ('withdrawn', 'removed')
@@ -182,6 +186,16 @@ access or add permissive policies.
 
 Add the table to application-table allowlists, require the named indexes, replay
 the migration chain, and update the fingerprint from actual database output.
+Add a behavioral database verifier, wired into the clean-bootstrap script, that
+proves invalid waiting, promoted, withdrawn, and removed state rows are rejected;
+waiting duplicates are rejected while a
+historical team can requeue; request, resolution, and non-null registration IDs
+remain unique; registration deletion nulls only `registration_id`; browser roles
+cannot access the table or its sequence; and the permanent audit fields remain.
+Strengthen the Drizzle test to assert the important columns and partial-index
+predicates, not only index names. Keep each verifier function within the project
+50-line function limit by separating seed, state, uniqueness, history, and
+privilege responsibilities.
 
 ```bash
 node --import tsx --test src/lib/db/waitlist-schema.test.ts
@@ -195,7 +209,9 @@ npm run db:verify
 ```bash
 git add src/lib/db/schema.ts src/lib/db/waitlist-schema.test.ts \
   supabase/migrations/20260730010000_tournament_waitlists.sql \
-  scripts/database/verify-catalog.sql scripts/database/catalog-fingerprint.sql \
+  scripts/database/verify-catalog.sql scripts/database/verify-waitlist-schema.ts \
+  scripts/database/verify-clean-bootstrap.sh \
+  scripts/database/catalog-fingerprint.sql \
   scripts/database/expected-production-catalog.txt
 git commit -m "feat: add tournament waitlist schema"
 ```
