@@ -289,6 +289,10 @@ git commit -m "feat: define registration capacity rules"
 - Modify: `src/app/(dashboard)/tournaments/[slug]/register/actions.ts`
 - Modify: `src/app/(dashboard)/tournaments/[slug]/register/register-form.tsx`
 - Modify: `scripts/database/verify-registration-roster-concurrency.ts`
+- Create: `scripts/database/verify-registration-placement.ts` when needed to
+  keep the existing verifier below the 500-line file limit
+- Modify: `scripts/database/verify-operation-concurrency.ts` (replace the old
+  `result.count` caller with `result.acceptedCount`)
 
 **Interfaces:**
 - Changes `registerTeamsAtomically` to return:
@@ -344,9 +348,12 @@ if (registrationDeadlinePassed(tournament.registrationDeadline, databaseNow)) {
 }
 ```
 
-Count active registrations, split the validated input with
-`allocateRegistrationCapacity`, run accepted IDs through existing
-registration/payment/audit code, and insert the remainder as waitlist rows.
+Count active registrations and active waiting entries. If any team is already
+waiting, place every new eligible submission behind that queue even when a slot
+is open; only organizer promotion may consume that vacancy. Otherwise split the
+validated input with `allocateRegistrationCapacity`, run accepted IDs through
+existing registration/payment/audit code, and insert the remainder as waitlist
+rows.
 
 - [ ] **Step 4: Update the Server Action and form**
 
