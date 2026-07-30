@@ -91,3 +91,76 @@ The PGlite fallback uses PostgreSQL 16 semantics and a single embedded engine. I
 - Tournament locking covers replay lookup, deadline evaluation, capacity counting, accepted writes, and waitlist writes.
 - New and refactored helpers stay within the requested 50-line function limit; pre-existing large form components were not broadened beyond the requested UI change.
 - Unrelated dirty-worktree files were neither edited nor staged by this task.
+
+## Fix Round 1: Existing Queue Precedence
+
+### Review Finding
+
+The initial placement implementation counted active registrations but did not account for an existing waitlist. If a registration was withdrawn after the tournament became full, a newcomer could consume the vacancy while an older team remained waiting. This violated tournament-wide FIFO and the rule that only organizer-controlled promotion may consume a vacancy once a queue exists.
+
+### TDD RED
+
+The new database regression first filled a one-team tournament, waitlisted Team A, deleted the accepted registration to open a vacancy, and submitted a different newcomer Team B under a new operation. Against the unchanged service, the migrated PGlite database produced:
+
+```text
+EXPECTED_RED=Expected values to be strictly deep-equal:
++ actual - expected
+
+  {
++   acceptedCount: 1,
+-   acceptedCount: 0,
+    replayed: false,
++   waitlistedCount: 0
+-   waitlistedCount: 1
+  }
+```
+
+The failure was caused by the missing queue-precedence rule, not a fixture, compilation, or database error.
+
+### Minimal Fix and GREEN
+
+After durable replay, deadline/status checks, authorization, eligibility, and duplicate-placement validation, the locked placement path now checks for any active `waiting` row in the tournament. When one exists, the complete submitted batch is appended to the waitlist without running capacity allocation. The tournament row lock still covers this check and the resulting writes.
+
+The identical real-service scenario then passed:
+
+```text
+PGLITE_QUEUE_PRECEDENCE_GREEN
+```
+
+The GREEN check also proved:
+
+- Team A remained before newcomer Team B by `queue_position`.
+- Team B received no registration, payment, or registration-status audit row.
+- Replaying Team B's operation returned zero accepted, one waitlisted, and `replayed: true` without duplicate rows.
+- Resubmitting Team A through a different registration operation continued to reject.
+
+### Verifier Extraction
+
+Task 3 placement setup and scenarios moved into `scripts/database/verify-registration-placement.ts`, which is invoked by the existing roster-concurrency verifier. Durable registration replay and roster/pool cleanup remain in `scripts/database/verify-registration-roster-concurrency.ts`.
+
+- `verify-registration-roster-concurrency.ts`: 305 lines.
+- `verify-registration-placement.ts`: 326 lines.
+- TypeScript AST inspection found no function longer than 50 lines in either verifier or the registration service.
+- `src/lib/tournaments/registrations.ts` was already 636 lines at the fix-round base and is 659 lines after the 23-line net queue-precedence change. This pre-existing file-size debt is outside the scoped verifier extraction; the independent reviewer classified it as non-blocking, and a broad production-module split was intentionally not attempted.
+
+### Fix Round 1 Verification
+
+- Focused PGlite placement, durable replay, reversed-replay rejection, deadline, null-capacity, waitlist-resubmission, FIFO queue-precedence, and side-effect isolation: `PGLITE_FIX1_PLACEMENT_REPLAY_DEADLINE_QUEUE_PASS`.
+- Fresh PGlite replay of all 46 sorted migrations: `PGLITE_FIX1_FULL_MIGRATION_REPLAY_PASS=46`.
+- Exact comparison of all 13 reviewed catalog-fingerprint sections: `PGLITE_FIX1_CATALOG_FINGERPRINT_PASS=13`.
+- `npm run typecheck`: pass.
+- Scoped ESLint across the registration service and both database verifiers: pass.
+- `node --import tsx --test src/lib/tournaments/waitlist-policy.test.ts`: 9 passed, 0 failed.
+- `npm test`: 301 passed across 65 suites, 0 failed.
+- Scoped shadow-repository `git diff --check`: pass.
+- Independent fix-round code review: approved with zero remaining findings. The review confirmed FIFO/manual-promotion behavior, regression coverage, extraction parity, verifier sizes, and function sizes.
+
+### Remaining Environment Boundary
+
+`npm run db:verify` was attempted again and remains blocked before tests by the unavailable Docker engine:
+
+```text
+The Docker engine is not running. Start Docker or run: colima start
+```
+
+The extracted verifier preserves the real PostgreSQL multi-connection last-slot scenario for execution when Docker is available. PGlite validates the functional and catalog behavior but does not replace PostgreSQL 17 concurrency proof.

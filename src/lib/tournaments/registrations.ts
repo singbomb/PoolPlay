@@ -427,6 +427,23 @@ async function countActiveRegistrations(
   return row?.count ?? 0;
 }
 
+async function hasActiveWaitlistEntries(
+  client: DbClient,
+  tournamentId: string
+): Promise<boolean> {
+  const [row] = await client
+    .select({ id: tournamentWaitlistEntries.id })
+    .from(tournamentWaitlistEntries)
+    .where(
+      and(
+        eq(tournamentWaitlistEntries.tournamentId, tournamentId),
+        eq(tournamentWaitlistEntries.status, "waiting")
+      )
+    )
+    .limit(1);
+  return row != null;
+}
+
 async function insertWaitlistBatch(
   client: PaymentTransitionTransaction,
   input: {
@@ -530,11 +547,17 @@ async function placeValidatedTeams(
     client,
     tournament.id
   );
-  const allocation = allocateRegistrationCapacity({
-    teamIds,
-    capacity: tournament.registrationCapacity,
-    activeRegistrationCount,
-  });
+  const activeQueueExists = await hasActiveWaitlistEntries(
+    client,
+    tournament.id
+  );
+  const allocation = activeQueueExists
+    ? { acceptedTeamIds: [], waitlistedTeamIds: teamIds }
+    : allocateRegistrationCapacity({
+        teamIds,
+        capacity: tournament.registrationCapacity,
+        activeRegistrationCount,
+      });
   await createRegistrationBatch(client, {
     tournament,
     teamIds: allocation.acceptedTeamIds,

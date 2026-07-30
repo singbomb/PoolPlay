@@ -1,5 +1,9 @@
 import assert from "node:assert/strict";
 import postgres from "postgres";
+import {
+  seedPlacementTeams,
+  verifyRegistrationPlacement,
+} from "./verify-registration-placement";
 
 const databaseUrl = process.env.POOLPLAY_BOOTSTRAP_DATABASE_URL;
 if (!databaseUrl?.startsWith("postgresql://postgres@127.0.0.1:")) {
@@ -18,13 +22,6 @@ const sql = postgres(databaseUrl, {
 const actorId = "f0000000-0000-4000-8000-000000000001";
 const schoolId = "f0000000-0000-4000-8000-000000000010";
 const teamId = "f0000000-0000-4000-8000-000000000020";
-const placementTeamIds = [
-  "f0000000-0000-4000-8000-000000000021",
-  "f0000000-0000-4000-8000-000000000022",
-  "f0000000-0000-4000-8000-000000000023",
-  "f0000000-0000-4000-8000-000000000024",
-  "f0000000-0000-4000-8000-000000000025",
-] as const;
 const tournamentId = "f0000000-0000-4000-8000-000000000030";
 const divisionIds = [
   "f0000000-0000-4000-8000-000000000040",
@@ -32,13 +29,6 @@ const divisionIds = [
 ];
 const originalOperationId = "f0000000-0000-4000-8000-000000000050";
 const replacementOperationId = "f0000000-0000-4000-8000-000000000051";
-const placementOperationId = "f0000000-0000-4000-8000-000000000053";
-const deadlineOperationId = "f0000000-0000-4000-8000-000000000054";
-const waitlistResubmitOperationId = "f0000000-0000-4000-8000-000000000057";
-const raceOperationIds = [
-  "f0000000-0000-4000-8000-000000000055", "f0000000-0000-4000-8000-000000000056",
-] as const;
-
 async function cleanup(): Promise<void> {
   await sql`DELETE FROM public.tournaments WHERE id = ${tournamentId}`;
   await sql`DELETE FROM public.teams WHERE school_id = ${schoolId}`;
@@ -72,19 +62,12 @@ async function seedTeams(): Promise<void> {
       id, name, slug, university, school_id, gender, region,
       verification_status, verified_at
     )
-    SELECT
-      fixture.id::uuid, fixture.name, fixture.slug, 'Roster University',
-      ${schoolId}, 'mens', 'north', 'verified', now()
-    FROM (
-      VALUES
-        (${placementTeamIds[0]}, 'Placement Team A', 'placement-team-a'),
-        (${placementTeamIds[1]}, 'Placement Team B', 'placement-team-b'),
-        (${placementTeamIds[2]}, 'Placement Team C', 'placement-team-c'),
-        (${placementTeamIds[3]}, 'Placement Team D', 'placement-team-d'),
-        (${placementTeamIds[4]}, 'Placement Team E', 'placement-team-e'),
-        (${teamId}, 'Roster Concurrency Team', 'roster-concurrency-team')
-    ) AS fixture(id, name, slug)
+    VALUES (
+      ${teamId}, 'Roster Concurrency Team', 'roster-concurrency-team',
+      'Roster University', ${schoolId}, 'mens', 'north', 'verified', now()
+    )
   `;
+  await seedPlacementTeams(sql, schoolId);
 }
 
 async function seedTournament(): Promise<void> {
@@ -112,193 +95,6 @@ async function seed(): Promise<void> {
   await seedActorAndSchool();
   await seedTeams();
   await seedTournament();
-}
-
-type RegisterTeams = typeof import("../../src/lib/tournaments/registrations")["registerTeamsAtomically"];
-
-async function resetPlacementState(input: {
-  capacity: number | null;
-  deadlineSql?: "now";
-}): Promise<void> {
-  await sql`DELETE FROM public.tournament_waitlist_entries WHERE tournament_id = ${tournamentId}`;
-  await sql`DELETE FROM public.registration_status_events WHERE tournament_id = ${tournamentId}`;
-  await sql`DELETE FROM public.registrations WHERE tournament_id = ${tournamentId}`;
-  await sql`
-    UPDATE public.tournaments
-    SET
-      registration_capacity = ${input.capacity},
-      registration_deadline = ${input.deadlineSql === "now" ? sql`clock_timestamp()` : null}
-    WHERE id = ${tournamentId}
-  `;
-}
-
-async function placementCounts(): Promise<{
-  registrations: number;
-  waiting: number;
-  payments: number;
-}> {
-  const [counts] = await sql<{
-    registrations: number;
-    waiting: number;
-    payments: number;
-  }[]>`
-    SELECT
-      (SELECT count(*)::int FROM public.registrations
-        WHERE tournament_id = ${tournamentId}) AS registrations,
-      (SELECT count(*)::int FROM public.tournament_waitlist_entries
-        WHERE tournament_id = ${tournamentId} AND status = 'waiting') AS waiting,
-      (SELECT count(*)::int FROM public.registration_payments
-        WHERE tournament_id = ${tournamentId}) AS payments
-  `;
-  return counts;
-}
-
-async function assertMixedPlacementRows(): Promise<void> {
-  const accepted = await sql<{ team_id: string }[]>`
-    SELECT team_id FROM public.registrations
-    WHERE tournament_id = ${tournamentId}
-  `;
-  const waiting = await sql<{ team_id: string }[]>`
-    SELECT team_id FROM public.tournament_waitlist_entries
-    WHERE tournament_id = ${tournamentId} AND status = 'waiting'
-    ORDER BY queue_position
-  `;
-  const events = await sql<{ team_id: string }[]>`
-    SELECT team_id FROM public.registration_status_events
-    WHERE tournament_id = ${tournamentId}
-      AND operation_id = ${placementOperationId}
-  `;
-  assert.deepEqual(accepted.map((row) => row.team_id), [placementTeamIds[0]]);
-  assert.deepEqual(waiting.map((row) => row.team_id), [placementTeamIds[1]]);
-  assert.deepEqual(events.map((row) => row.team_id), [placementTeamIds[0]]);
-}
-
-async function assertWaitlistedTeamCannotRegister(
-  registerTeamsAtomically: RegisterTeams
-): Promise<void> {
-  const { OperationConflictError } = await import("../../src/lib/tournaments/competition-operation-rules");
-  await sql`DELETE FROM public.registrations WHERE team_id = ${placementTeamIds[0]}`;
-  await assert.rejects(
-    () =>
-      registerTeamsAtomically({
-        tournamentId,
-        teamIds: [placementTeamIds[1]],
-        actor: { id: actorId, role: "captain" },
-        operationId: waitlistResubmitOperationId,
-      }),
-    OperationConflictError,
-    "a waiting team must enter only through organizer-controlled promotion"
-  );
-  assert.deepEqual(await placementCounts(), {
-    registrations: 0,
-    waiting: 1,
-    payments: 0,
-  });
-}
-
-async function verifyMixedPlacementAndReplay(
-  registerTeamsAtomically: RegisterTeams
-): Promise<void> {
-  const { OperationConflictError } = await import(
-    "../../src/lib/tournaments/competition-operation-rules"
-  );
-  await resetPlacementState({ capacity: 1 });
-  const input = {
-    tournamentId,
-    teamIds: [placementTeamIds[0], placementTeamIds[1]],
-    actor: { id: actorId, role: "captain" },
-    operationId: placementOperationId,
-  };
-  assert.deepEqual(await registerTeamsAtomically(input), {
-    acceptedCount: 1,
-    waitlistedCount: 1,
-    replayed: false,
-  });
-  assert.deepEqual(await placementCounts(), {
-    registrations: 1,
-    waiting: 1,
-    payments: 1,
-  });
-  await assertMixedPlacementRows();
-  const waitingPayments = await sql`
-    SELECT payment.id FROM public.registration_payments payment
-    WHERE payment.team_id = ${placementTeamIds[1]}
-  `;
-  assert.equal(waitingPayments.length, 0);
-  assert.deepEqual(await registerTeamsAtomically(input), {
-    acceptedCount: 1,
-    waitlistedCount: 1,
-    replayed: true,
-  });
-  await assert.rejects(
-    () =>
-      registerTeamsAtomically({
-        ...input,
-        teamIds: [...input.teamIds].reverse(),
-      }),
-    OperationConflictError,
-    "a replay must preserve the accepted and waitlisted partitions"
-  );
-  assert.deepEqual(await placementCounts(), {
-    registrations: 1,
-    waiting: 1,
-    payments: 1,
-  });
-  await assertWaitlistedTeamCannotRegister(registerTeamsAtomically);
-}
-
-async function verifyDatabaseDeadline(
-  registerTeamsAtomically: RegisterTeams,
-  OperationValidationError: new (...args: never[]) => Error
-): Promise<void> {
-  await resetPlacementState({ capacity: 1, deadlineSql: "now" });
-  await assert.rejects(
-    () =>
-      registerTeamsAtomically({
-        tournamentId,
-        teamIds: [placementTeamIds[2]],
-        actor: { id: actorId, role: "captain" },
-        operationId: deadlineOperationId,
-      }),
-    (error: unknown) =>
-      error instanceof OperationValidationError &&
-      error.message === "The registration deadline has passed."
-  );
-  assert.deepEqual(await placementCounts(), {
-    registrations: 0,
-    waiting: 0,
-    payments: 0,
-  });
-}
-
-async function verifyLastSlotRace(
-  registerTeamsAtomically: RegisterTeams
-): Promise<void> {
-  await resetPlacementState({ capacity: 1 });
-  const results = await Promise.all(
-    placementTeamIds.slice(3).map((raceTeamId, index) =>
-      registerTeamsAtomically({
-        tournamentId,
-        teamIds: [raceTeamId],
-        actor: { id: actorId, role: "captain" },
-        operationId: raceOperationIds[index]!,
-      })
-    )
-  );
-  assert.deepEqual(
-    results
-      .map(({ acceptedCount, waitlistedCount }) => [
-        acceptedCount,
-        waitlistedCount,
-      ])
-      .sort(),
-    [[0, 1], [1, 0]]
-  );
-  assert.deepEqual(await placementCounts(), {
-    registrations: 1,
-    waiting: 1,
-    payments: 1,
-  });
 }
 
 async function createAssignedRegistration(operationId: string): Promise<string> {
@@ -489,27 +285,11 @@ async function verifyDurableReplayAndPoolCleanup(): Promise<void> {
   await verifyRosterRace(await prepareReplacementRegistration());
 }
 
-async function verifyRegistrationPlacement(): Promise<void> {
-  const { registerTeamsAtomically } = await import(
-    "../../src/lib/tournaments/registrations"
-  );
-  const { OperationValidationError } = await import(
-    "../../src/lib/tournaments/competition-operation-rules"
-  );
-  await verifyMixedPlacementAndReplay(registerTeamsAtomically);
-  await verifyDatabaseDeadline(
-    registerTeamsAtomically,
-    OperationValidationError
-  );
-  await verifyLastSlotRace(registerTeamsAtomically);
-  await resetPlacementState({ capacity: null });
-}
-
 async function main(): Promise<void> {
   await cleanup();
   try {
     await seed();
-    await verifyRegistrationPlacement();
+    await verifyRegistrationPlacement(sql, { actorId, tournamentId });
     await verifyDurableReplayAndPoolCleanup();
     console.log(
       "Verified atomic registration placement, durable replay, and roster/pool cleanup."
