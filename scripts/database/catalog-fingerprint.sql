@@ -28,6 +28,7 @@ WITH app_tables(table_name) AS (
     ('tournament_chat_read_cursors'),
     ('tournament_email_sends'),
     ('tournament_waivers'),
+    ('tournament_waitlist_entries'),
     ('tournaments'),
     ('users'),
     ('waiver_completions')

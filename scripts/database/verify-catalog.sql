@@ -41,6 +41,7 @@ BEGIN
       ('tournament_chat_read_cursors'),
       ('tournament_email_sends'),
       ('tournament_waivers'),
+      ('tournament_waitlist_entries'),
       ('tournaments'),
       ('users'),
       ('waiver_completions')
@@ -217,6 +218,11 @@ BEGIN
       ('team_members_team_user_unique'),
       ('teams_name_university_gender_unique'),
       ('teams_slug_unique'),
+      ('tournament_waitlist_entries_fifo_idx'),
+      ('tournament_waitlist_entries_registration_unique'),
+      ('tournament_waitlist_entries_request_operation_unique'),
+      ('tournament_waitlist_entries_resolution_operation_unique'),
+      ('tournament_waitlist_entries_waiting_team_unique'),
       ('tournaments_slug_unique')
   ) AS expected(name)
   WHERE to_regclass(format('public.%I', expected.name)) IS NULL;
@@ -249,6 +255,11 @@ BEGIN
         'registration_payments_terminal_metadata_consistent'
       ),
       ('registrations', 'registrations_revision_nonnegative'),
+      (
+        'tournament_waitlist_entries',
+        'tournament_waitlist_entries_resolution_consistent'
+      ),
+      ('tournaments', 'tournaments_registration_capacity_positive'),
       ('tournaments', 'tournaments_bracket_count_check')
   ) AS expected(table_name, constraint_name)
   WHERE NOT EXISTS (

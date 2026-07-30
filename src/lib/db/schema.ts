@@ -22,6 +22,7 @@ import {
   text,
   timestamp,
   integer,
+  bigserial,
   pgEnum,
   date,
   primaryKey,
@@ -53,6 +54,13 @@ export const registrationStatusEnum = pgEnum("registration_status", [
   "pending",
   "confirmed",
   "checked_in",
+]);
+
+export const waitlistEntryStatusEnum = pgEnum("waitlist_entry_status", [
+  "waiting",
+  "promoted",
+  "withdrawn",
+  "removed",
 ]);
 
 export const waiverCompletionMethodEnum = pgEnum("waiver_completion_method", [
@@ -305,110 +313,123 @@ export const teamMembers = pgTable(
   ]
 );
 
-export const tournaments = pgTable("tournaments", {
-  id: uuid("id").primaryKey().defaultRandom(),
-  organizerId: uuid("organizer_id")
-    .references(() => users.id)
-    .notNull(),
-  /** School hosting the event; gender/region are copied from this school at creation. */
-  hostSchoolId: uuid("host_school_id").references(() => schools.id, {
-    onDelete: "set null",
-  }),
-  gender: teamGenderEnum("gender").notNull(),
-  region: teamRegionEnum("region").notNull(),
-  name: text("name").notNull(),
-  /** URL-friendly unique identifier derived from name */
-  slug: text("slug").notNull().unique(),
-  description: text("description"),
-  date: date("date").notNull(),
-  location: text("location").notNull(),
-  address: text("address"),
-  status: tournamentStatusEnum("status").default("draft").notNull(),
-  /** Set / scoring rules used for every match in this tournament. */
-  matchFormat: matchFormatEnum("match_format")
-    .default("two_with_tiebreak")
-    .notNull(),
-  /** Starting score per set for pool play (e.g. 4 for shorter pools that begin at 4-4). */
-  setStartingScore: integer("set_starting_score").default(0).notNull(),
-  /** Target score for a regular set (commonly 21 or 25). */
-  setTargetScore: integer("set_target_score").default(25).notNull(),
-  /** Target score for the tiebreak third set (commonly 15). */
-  tiebreakTargetScore: integer("tiebreak_target_score").default(15).notNull(),
-  /** Starting score per set for bracket matches (always 0–0 by default). */
-  bracketSetStartingScore: integer("bracket_set_starting_score")
-    .default(0)
-    .notNull(),
-  /**
-   * Tournament-wide play structure. Every pool uses this format
-   * (pool → bracket, single elim, double elim).
-   */
-  playFormat: divisionFormatEnum("play_format")
-    .default("pool_to_bracket")
-    .notNull(),
-  /** Warmup convention used between matches. three_three_one = 3-3-1-1 (8 min). */
-  warmupFormat: warmupFormatEnum("warmup_format")
-    .default("three_three_one")
-    .notNull(),
-  /**
-   * Ordered criteria for pool standings/seeding tiebreaks.
-   * Default: match record → set record → point diff → head-to-head.
-   */
-  poolTiebreakCriteria: jsonb("pool_tiebreak_criteria")
-    .$type<
-      Array<"match_record" | "set_record" | "point_diff" | "head_to_head">
-    >()
-    .default(["match_record", "set_record", "point_diff", "head_to_head"])
-    .notNull(),
-  /**
-   * Elimination brackets after pool play (all pools combine):
-   * 1 = gold only, 2 = gold + silver, 3 = gold + silver + bronze.
-   */
-  bracketCount: integer("bracket_count").default(1).notNull(),
-  /** Teams that advance into the gold bracket from combined pool standings. */
-  goldTeamCount: integer("gold_team_count"),
-  /** Teams that advance into silver when bracketCount is 3; remainder to bronze. */
-  silverTeamCount: integer("silver_team_count"),
-  /** Set when the organizer saves Pool settings on the Pools tab. */
-  poolSettingsSavedAt: timestamp("pool_settings_saved_at", {
-    withTimezone: true,
-  }),
-  /** Set when the organizer saves Bracket settings on the Bracket tab. */
-  bracketSettingsSavedAt: timestamp("bracket_settings_saved_at", {
-    withTimezone: true,
-  }),
-  /**
-   * Logistics for the downloadable tournament packet (parking, check-in, agenda,
-   * payment, contact). Competition rules are auto-filled from settings.
-   */
-  packetNotes: text("packet_notes"),
-  /** When true, registered teams must complete the uploaded waiver before check-in. */
-  waiverEnabled: boolean("waiver_enabled").default(false).notNull(),
-  waiverAllowDownloadPrint: boolean("waiver_allow_download_print")
-    .default(true)
-    .notNull(),
-  waiverAllowThirdParty: boolean("waiver_allow_third_party")
-    .default(false)
-    .notNull(),
-  waiverAllowDigitalAck: boolean("waiver_allow_digital_ack")
-    .default(false)
-    .notNull(),
-  waiverThirdPartyUrl: text("waiver_third_party_url"),
-  waiverRequiredBeforeCheckIn: boolean("waiver_required_before_check_in")
-    .default(true)
-    .notNull(),
-  paymentEnabled: boolean("payment_enabled").default(false).notNull(),
-  paymentRequiredBeforeConfirm: boolean("payment_required_before_confirm")
-    .default(true)
-    .notNull(),
-  paymentFirstTeamFeeCents: integer("payment_first_team_fee_cents"),
-  paymentAdditionalTeamFeeCents: integer("payment_additional_team_fee_cents"),
-  paymentVenmoHandle: text("payment_venmo_handle"),
-  paymentZelleHandle: text("payment_zelle_handle"),
-  paymentCashappHandle: text("payment_cashapp_handle"),
-  paymentOtherInstructions: text("payment_other_instructions"),
-  createdAt: timestamp("created_at").defaultNow().notNull(),
-  updatedAt: timestamp("updated_at").defaultNow().notNull(),
-});
+export const tournaments = pgTable(
+  "tournaments",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizerId: uuid("organizer_id")
+      .references(() => users.id)
+      .notNull(),
+    /** School hosting the event; gender/region are copied from this school at creation. */
+    hostSchoolId: uuid("host_school_id").references(() => schools.id, {
+      onDelete: "set null",
+    }),
+    gender: teamGenderEnum("gender").notNull(),
+    region: teamRegionEnum("region").notNull(),
+    name: text("name").notNull(),
+    /** URL-friendly unique identifier derived from name */
+    slug: text("slug").notNull().unique(),
+    description: text("description"),
+    date: date("date").notNull(),
+    location: text("location").notNull(),
+    address: text("address"),
+    status: tournamentStatusEnum("status").default("draft").notNull(),
+    registrationCapacity: integer("registration_capacity"),
+    registrationDeadline: timestamp("registration_deadline", {
+      withTimezone: true,
+    }),
+    /** Set / scoring rules used for every match in this tournament. */
+    matchFormat: matchFormatEnum("match_format")
+      .default("two_with_tiebreak")
+      .notNull(),
+    /** Starting score per set for pool play (e.g. 4 for shorter pools that begin at 4-4). */
+    setStartingScore: integer("set_starting_score").default(0).notNull(),
+    /** Target score for a regular set (commonly 21 or 25). */
+    setTargetScore: integer("set_target_score").default(25).notNull(),
+    /** Target score for the tiebreak third set (commonly 15). */
+    tiebreakTargetScore: integer("tiebreak_target_score").default(15).notNull(),
+    /** Starting score per set for bracket matches (always 0–0 by default). */
+    bracketSetStartingScore: integer("bracket_set_starting_score")
+      .default(0)
+      .notNull(),
+    /**
+     * Tournament-wide play structure. Every pool uses this format
+     * (pool → bracket, single elim, double elim).
+     */
+    playFormat: divisionFormatEnum("play_format")
+      .default("pool_to_bracket")
+      .notNull(),
+    /** Warmup convention used between matches. three_three_one = 3-3-1-1 (8 min). */
+    warmupFormat: warmupFormatEnum("warmup_format")
+      .default("three_three_one")
+      .notNull(),
+    /**
+     * Ordered criteria for pool standings/seeding tiebreaks.
+     * Default: match record → set record → point diff → head-to-head.
+     */
+    poolTiebreakCriteria: jsonb("pool_tiebreak_criteria")
+      .$type<
+        Array<"match_record" | "set_record" | "point_diff" | "head_to_head">
+      >()
+      .default(["match_record", "set_record", "point_diff", "head_to_head"])
+      .notNull(),
+    /**
+     * Elimination brackets after pool play (all pools combine):
+     * 1 = gold only, 2 = gold + silver, 3 = gold + silver + bronze.
+     */
+    bracketCount: integer("bracket_count").default(1).notNull(),
+    /** Teams that advance into the gold bracket from combined pool standings. */
+    goldTeamCount: integer("gold_team_count"),
+    /** Teams that advance into silver when bracketCount is 3; remainder to bronze. */
+    silverTeamCount: integer("silver_team_count"),
+    /** Set when the organizer saves Pool settings on the Pools tab. */
+    poolSettingsSavedAt: timestamp("pool_settings_saved_at", {
+      withTimezone: true,
+    }),
+    /** Set when the organizer saves Bracket settings on the Bracket tab. */
+    bracketSettingsSavedAt: timestamp("bracket_settings_saved_at", {
+      withTimezone: true,
+    }),
+    /**
+     * Logistics for the downloadable tournament packet (parking, check-in, agenda,
+     * payment, contact). Competition rules are auto-filled from settings.
+     */
+    packetNotes: text("packet_notes"),
+    /** When true, registered teams must complete the uploaded waiver before check-in. */
+    waiverEnabled: boolean("waiver_enabled").default(false).notNull(),
+    waiverAllowDownloadPrint: boolean("waiver_allow_download_print")
+      .default(true)
+      .notNull(),
+    waiverAllowThirdParty: boolean("waiver_allow_third_party")
+      .default(false)
+      .notNull(),
+    waiverAllowDigitalAck: boolean("waiver_allow_digital_ack")
+      .default(false)
+      .notNull(),
+    waiverThirdPartyUrl: text("waiver_third_party_url"),
+    waiverRequiredBeforeCheckIn: boolean("waiver_required_before_check_in")
+      .default(true)
+      .notNull(),
+    paymentEnabled: boolean("payment_enabled").default(false).notNull(),
+    paymentRequiredBeforeConfirm: boolean("payment_required_before_confirm")
+      .default(true)
+      .notNull(),
+    paymentFirstTeamFeeCents: integer("payment_first_team_fee_cents"),
+    paymentAdditionalTeamFeeCents: integer("payment_additional_team_fee_cents"),
+    paymentVenmoHandle: text("payment_venmo_handle"),
+    paymentZelleHandle: text("payment_zelle_handle"),
+    paymentCashappHandle: text("payment_cashapp_handle"),
+    paymentOtherInstructions: text("payment_other_instructions"),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+    updatedAt: timestamp("updated_at").defaultNow().notNull(),
+  },
+  (t) => [
+    check(
+      "tournaments_registration_capacity_positive",
+      sql`${t.registrationCapacity} IS NULL OR ${t.registrationCapacity} > 0`
+    ),
+  ]
+);
 
 export const divisions = pgTable(
   "divisions",
@@ -468,6 +489,87 @@ export const registrations = pgTable(
       t.tournamentId
     ),
     check("registrations_revision_nonnegative", sql`${t.revision} >= 0`),
+  ]
+);
+
+export const tournamentWaitlistEntries = pgTable(
+  "tournament_waitlist_entries",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    tournamentId: uuid("tournament_id")
+      .references(() => tournaments.id, { onDelete: "cascade" })
+      .notNull(),
+    teamId: uuid("team_id")
+      .references(() => teams.id, { onDelete: "cascade" })
+      .notNull(),
+    queuePosition: bigserial("queue_position", { mode: "number" }).notNull(),
+    requestedByUserId: uuid("requested_by_user_id").references(
+      () => users.id,
+      { onDelete: "set null" }
+    ),
+    requestOperationId: uuid("request_operation_id").notNull(),
+    status: waitlistEntryStatusEnum("status").default("waiting").notNull(),
+    requestedAt: timestamp("requested_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    resolvedAt: timestamp("resolved_at", { withTimezone: true }),
+    resolvedByUserId: uuid("resolved_by_user_id").references(
+      () => users.id,
+      { onDelete: "set null" }
+    ),
+    resolutionOperationId: uuid("resolution_operation_id"),
+    registrationId: uuid("registration_id").references(() => registrations.id, {
+      onDelete: "set null",
+    }),
+  },
+  (t) => [
+    uniqueIndex("tournament_waitlist_entries_waiting_team_unique")
+      .on(t.tournamentId, t.teamId)
+      .where(sql`${t.status} = 'waiting'`),
+    index("tournament_waitlist_entries_fifo_idx")
+      .on(t.tournamentId, t.queuePosition)
+      .where(sql`${t.status} = 'waiting'`),
+    index("tournament_waitlist_entries_team_id_idx").on(t.teamId),
+    index("tournament_waitlist_entries_requested_by_user_id_idx").on(
+      t.requestedByUserId
+    ),
+    index("tournament_waitlist_entries_resolved_by_user_id_idx").on(
+      t.resolvedByUserId
+    ),
+    uniqueIndex("tournament_waitlist_entries_request_operation_unique").on(
+      t.tournamentId,
+      t.teamId,
+      t.requestOperationId
+    ),
+    uniqueIndex("tournament_waitlist_entries_resolution_operation_unique")
+      .on(t.tournamentId, t.resolutionOperationId)
+      .where(sql`${t.resolutionOperationId} IS NOT NULL`),
+    uniqueIndex("tournament_waitlist_entries_registration_unique")
+      .on(t.registrationId)
+      .where(sql`${t.registrationId} IS NOT NULL`),
+    check(
+      "tournament_waitlist_entries_resolution_consistent",
+      sql`
+        (
+          ${t.status} = 'waiting'
+          AND ${t.resolvedAt} IS NULL
+          AND ${t.resolutionOperationId} IS NULL
+          AND ${t.registrationId} IS NULL
+        )
+        OR (
+          ${t.status} = 'promoted'
+          AND ${t.resolvedAt} IS NOT NULL
+          AND ${t.resolutionOperationId} IS NOT NULL
+          AND ${t.registrationId} IS NOT NULL
+        )
+        OR (
+          ${t.status} IN ('withdrawn', 'removed')
+          AND ${t.resolvedAt} IS NOT NULL
+          AND ${t.resolutionOperationId} IS NOT NULL
+          AND ${t.registrationId} IS NULL
+        )
+      `
+    ),
   ]
 );
 
