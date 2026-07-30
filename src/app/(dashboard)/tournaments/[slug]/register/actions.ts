@@ -98,7 +98,11 @@ export async function registerTeams(
 
   revalidatePath("/tournaments/[slug]", "page");
   revalidatePath("/tournaments/[slug]/register", "page");
-  return { success: true as const, count: result.count };
+  return {
+    success: true as const,
+    acceptedCount: result.acceptedCount,
+    waitlistedCount: result.waitlistedCount,
+  };
 }
 
 export async function registerTeam(
@@ -110,7 +114,11 @@ export async function registerTeam(
   if ("error" in result && result.error) {
     return { error: result.error };
   }
-  return { success: true as const };
+  return {
+    success: true as const,
+    acceptedCount: result.acceptedCount,
+    waitlistedCount: result.waitlistedCount,
+  };
 }
 
 export async function withdrawRegistration(
