@@ -95,6 +95,9 @@ POOLPLAY_BOOTSTRAP_DATABASE_URL="postgresql://postgres@127.0.0.1:${port}/postgre
   node --import tsx scripts/database/verify-schema.ts
 
 POOLPLAY_BOOTSTRAP_DATABASE_URL="postgresql://postgres@127.0.0.1:${port}/postgres" \
+  node --import tsx scripts/database/verify-waitlist-schema.ts
+
+POOLPLAY_BOOTSTRAP_DATABASE_URL="postgresql://postgres@127.0.0.1:${port}/postgres" \
   node --import tsx scripts/database/verify-operation-concurrency.ts
 
 POOLPLAY_BOOTSTRAP_DATABASE_URL="postgresql://postgres@127.0.0.1:${port}/postgres" \

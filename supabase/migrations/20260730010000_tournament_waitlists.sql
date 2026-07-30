@@ -27,6 +27,7 @@ CREATE TABLE public.tournament_waitlist_entries (
     (
       status = 'waiting'
       AND resolved_at IS NULL
+      AND resolved_by_user_id IS NULL
       AND resolution_operation_id IS NULL
       AND registration_id IS NULL
     )
@@ -34,7 +35,6 @@ CREATE TABLE public.tournament_waitlist_entries (
       status = 'promoted'
       AND resolved_at IS NOT NULL
       AND resolution_operation_id IS NOT NULL
-      AND registration_id IS NOT NULL
     )
     OR (
       status IN ('withdrawn', 'removed')

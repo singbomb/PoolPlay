@@ -553,6 +553,7 @@ export const tournamentWaitlistEntries = pgTable(
         (
           ${t.status} = 'waiting'
           AND ${t.resolvedAt} IS NULL
+          AND ${t.resolvedByUserId} IS NULL
           AND ${t.resolutionOperationId} IS NULL
           AND ${t.registrationId} IS NULL
         )
@@ -560,7 +561,6 @@ export const tournamentWaitlistEntries = pgTable(
           ${t.status} = 'promoted'
           AND ${t.resolvedAt} IS NOT NULL
           AND ${t.resolutionOperationId} IS NOT NULL
-          AND ${t.registrationId} IS NOT NULL
         )
         OR (
           ${t.status} IN ('withdrawn', 'removed')
