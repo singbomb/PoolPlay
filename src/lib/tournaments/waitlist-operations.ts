@@ -36,12 +36,10 @@ import {
   validateRosterStage,
 } from "@/lib/tournaments/registration-roster-mutations";
 import { insertTeamRegistration } from "@/lib/tournaments/registrations";
-
-type EligibleWaitlistEntry = {
-  id: string;
-  queuePosition: number;
-  eligible: boolean;
-};
+import {
+  selectOldestEligibleWaitlistEntry,
+  type EligibleWaitlistEntry,
+} from "@/lib/tournaments/waitlist-selection";
 
 type PromotionResult = {
   waitlistEntryId: string;
@@ -65,18 +63,6 @@ type PromotionCandidate = EligibleWaitlistEntry & {
 
 const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
-
-export function selectOldestEligibleWaitlistEntry<T extends EligibleWaitlistEntry>(
-  entries: T[]
-): T | undefined {
-  return entries
-    .filter((entry) => entry.eligible)
-    .reduce<T | undefined>(
-      (oldest, entry) =>
-        !oldest || entry.queuePosition < oldest.queuePosition ? entry : oldest,
-      undefined
-    );
-}
 
 function requireUuid(value: string, label: string): void {
   if (!UUID_RE.test(value)) {
@@ -109,17 +95,20 @@ async function findPromotionReplay(
   const [row] = await client
     .select({
       id: tournamentWaitlistEntries.id,
-      tournamentId: tournamentWaitlistEntries.tournamentId,
       teamId: tournamentWaitlistEntries.teamId,
       status: tournamentWaitlistEntries.status,
       registrationId: tournamentWaitlistEntries.registrationId,
     })
     .from(tournamentWaitlistEntries)
-    .where(eq(tournamentWaitlistEntries.resolutionOperationId, input.operationId))
+    .where(
+      and(
+        eq(tournamentWaitlistEntries.tournamentId, input.tournamentId),
+        eq(tournamentWaitlistEntries.resolutionOperationId, input.operationId)
+      )
+    )
     .limit(1);
   if (!row) return null;
   if (
-    row.tournamentId !== input.tournamentId ||
     row.status !== "promoted" ||
     !row.registrationId
   ) {
@@ -408,7 +397,7 @@ export async function withdrawWaitlistEntryAtomically(input: {
     validateRosterStage(tournament, "withdraw");
     if (!(await actorIsTeamCaptain(tx, tournament, input.teamId, input.actorUserId))) {
       throw new OperationValidationError(
-        "Only team captains or the tournament host can withdraw a team."
+        "Only the team captain may withdraw this waitlist entry."
       );
     }
     await resolveWaitingEntry(tx, { ...input, status: "withdrawn" });

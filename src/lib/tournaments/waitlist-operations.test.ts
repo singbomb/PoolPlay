@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { selectOldestEligibleWaitlistEntry } from "./waitlist-operations";
+import { selectOldestEligibleWaitlistEntry } from "./waitlist-selection";
 
 test("selects the oldest eligible entry", () => {
   assert.equal(

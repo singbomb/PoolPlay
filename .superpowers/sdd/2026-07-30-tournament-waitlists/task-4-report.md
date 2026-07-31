@@ -170,3 +170,58 @@ Real PostgreSQL 17 multi-connection promotion contention remains unexecuted in
 this environment because Docker/Colima is unavailable. The scenario is wired
 for the next `npm run db:verify` run; completion should not be interpreted as
 proof of that environment-blocked gate.
+
+## Fix Round 1
+
+The follow-up review exposed three behavioral regressions and two module/test
+structure issues. RED evidence was captured before production fixes:
+
+- the promotion race left one registration and one waiting row, so the later
+  durable registration group incorrectly returned `acceptedCount: 0` and
+  `waitlistedCount: 1`;
+- reusing one operation UUID in two tournaments raised
+  `OperationConflictError` because replay lookup ignored the tournament half
+  of the composite unique key; and
+- moving the selector test to the required internal module initially failed
+  with `Cannot find module './waitlist-selection'`.
+
+The waitlist verifier is now isolated in
+`scripts/database/verify-waitlist-promotion.ts`. Each scenario resets its own
+state, the verifier performs a final reset, and only then does the durable
+registration/roster group run. The same order is covered by the embedded
+PostgreSQL replay. The verifier also proves that a non-host captain cannot
+promote and leaves effect counts unchanged, while a host-school officer can
+promote.
+
+Replay lookup now scopes by both tournament ID and resolution operation ID.
+The regression uses the same UUID in two tournaments and confirms independent
+promotion plus independent replay. Selection types and logic moved to the
+internal `waitlist-selection.ts` module, leaving `waitlist-operations.ts` with
+only the three public mutations. Captain-only withdrawal rejection now states
+that only the team captain may withdraw the waitlist entry; organizers and
+hosts use removal.
+
+Fix-round verification:
+
+- `npm run typecheck`: passed.
+- `npm run lint:backend`: passed.
+- focused five-file ESLint: passed.
+- `npm test`: 302 tests across 65 suites passed; 0 failed.
+- ordered PGlite replay: `PGLITE_TASK4_FIX_GREEN migrations=46 groups=6`.
+- shadow-repository `git diff --check`: passed.
+- file lengths: main database verifier 312, isolated waitlist verifier 330,
+  waitlist operations 424, and selector 27 lines.
+- TypeScript AST check: every function in the changed TypeScript files is at
+  most 50 lines.
+
+Full workspace lint is not a Task 4 green gate in the current dirty checkout:
+it continues to fail on pre-existing React effect violations and the unrelated
+untracked `superpowers/` tree. No fix-round scoped file produced a lint error.
+The real PostgreSQL verifier remains blocked because the Colima Docker socket
+does not exist; the four-connection `Promise.allSettled` race remains committed
+for the next Docker-backed run.
+
+Independent fix-round review reported zero Critical, High, Medium, or Low
+findings and approved the change for commit. The reviewer independently passed
+the focused unit test, scoped ESLint, TypeScript typecheck, and diff check; the
+reviewer also could not rerun the PostgreSQL verifier without a bootstrap URL.
