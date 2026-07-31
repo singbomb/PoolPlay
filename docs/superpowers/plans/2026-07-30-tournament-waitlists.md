@@ -505,7 +505,7 @@ git commit -m "feat: promote the next waitlisted team"
 - Modify: `src/app/(dashboard)/tournaments/[slug]/panels/setup-panel.tsx`
 - Modify: `src/app/(dashboard)/tournaments/[slug]/panels/registrations-panel.tsx`
 - Create: `src/app/(dashboard)/tournaments/[slug]/waitlist-controls.tsx`
-- Modify: `src/lib/validators.ts`
+- Modify: `src/lib/validators/index.ts`
 - Modify: `src/lib/tournaments/public-cache-invalidation.test.ts`
 
 **Interfaces:**
@@ -543,14 +543,17 @@ node --import tsx --test src/lib/tournaments/public-cache-invalidation.test.ts \
 Authorize from the locked tournament row. Reject capacity below active
 registration count and update capacity/deadline together. Translate domain
 errors into user-facing results. Invalidate public and dashboard paths only
-after commit.
+after commit through one shared registration-availability invalidation helper.
 
 - [ ] **Step 4: Implement organizer controls**
 
 Add capacity/deadline inputs to setup. Add a FIFO waitlist section with
 position, team, school, request time, eligibility, remove control, and one
 `Promote next team` button. Preserve the promotion operation UUID across an
-uncertain retry; do not offer arbitrary selection.
+uncertain retry; do not offer arbitrary selection. Keep the main registrations
+panel under the 50-line function limit by extracting organizer queue loading,
+eligibility derivation, and waitlist rendering into focused server helpers or
+components.
 
 - [ ] **Step 5: Verify GREEN and commit**
 
@@ -562,12 +565,12 @@ npx eslint --quiet 'src/app/(dashboard)/tournaments/actions.ts' \
   'src/app/(dashboard)/tournaments/[slug]/panels/setup-panel.tsx' \
   'src/app/(dashboard)/tournaments/[slug]/panels/registrations-panel.tsx' \
   'src/app/(dashboard)/tournaments/[slug]/waitlist-controls.tsx' \
-  src/lib/validators.ts
+  src/lib/validators/index.ts
 git add 'src/app/(dashboard)/tournaments/actions.ts' \
   'src/app/(dashboard)/tournaments/[slug]/panels/setup-panel.tsx' \
   'src/app/(dashboard)/tournaments/[slug]/panels/registrations-panel.tsx' \
   'src/app/(dashboard)/tournaments/[slug]/waitlist-controls.tsx' \
-  src/lib/validators.ts src/lib/tournaments/public-cache-invalidation.test.ts
+  src/lib/validators/index.ts src/lib/tournaments/public-cache-invalidation.test.ts
 git commit -m "feat: manage registration availability"
 ```
 
