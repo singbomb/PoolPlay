@@ -582,10 +582,22 @@ git commit -m "feat: manage registration availability"
 - Modify: `src/lib/tournaments/public-projection.ts`
 - Modify: `src/lib/tournaments/public-projection-builders.ts`
 - Modify: `src/lib/tournaments/public-list-projection.ts`
+- Create: `src/lib/tournaments/public-list-loader.ts` for the production
+  Explore loader shared by the route and tests without extra route exports
+- Modify: `src/lib/tournaments/public-refresh-policy.ts`
+- Create: `src/lib/tournaments/applicant-waitlist.ts` for the production
+  applicant query/action boundary used by the registration page and verifier
 - Modify: `src/lib/tournaments/public-projection.test.ts`
 - Modify: `src/lib/tournaments/public-ui.test.ts`
 - Modify: `src/app/explore/tournaments/[slug]/page.tsx`
+- Modify: `src/app/explore/page.tsx`
+- Modify: `src/components/public-tournament-detail.tsx` (the existing public
+  detail shell and hero rendering boundary)
 - Modify: `src/app/(dashboard)/tournaments/[slug]/register/page.tsx`
+- Create: `src/app/(dashboard)/tournaments/[slug]/register/registration-availability-panel.tsx`
+  for server-only applicant availability, own-queue, and withdrawal UI
+- Create: `scripts/database/verify-applicant-waitlist-privacy.ts`
+- Modify: `scripts/database/verify-clean-bootstrap.sh`
 
 **Interfaces:**
 - Adds public `registrationAvailability` containing nullable capacity/deadline,
@@ -619,13 +631,26 @@ node --import tsx --test src/lib/tournaments/public-projection.test.ts \
 
 Count active registrations and waiting rows inside the existing read-only
 repeatable-read snapshot. Map only scalars/settings into public list and detail
-projections; never select waitlist team joins into public data.
+projections; never select waitlist team joins into public data. Load list counts
+for all visible tournaments with one grouped/batched query, require availability
+on every list DTO, and avoid per-card database calls.
 
 - [ ] **Step 4: Render public and applicant state**
 
 Show capacity, deadline, and queue count on public/detail registration views.
 The signed-in registration page may query captain teams and show only their own
 queue positions and withdrawal controls.
+
+Presentation eligibility must close at the displayed deadline (including exact
+equality) while the locked database-time service remains final authority. Add a
+behavioral database privacy verifier with own/other-user, other-tournament,
+non-waiting, and non-captain rows plus a tampered withdrawal that makes no state
+change and triggers no success invalidation.
+
+App Router page files must export only framework-designated route symbols. Keep
+testable loaders/components in normal server modules and use a two-tournament
+regression to prove one aggregate availability call receives the complete ID
+batch.
 
 - [ ] **Step 5: Verify GREEN and commit**
 
