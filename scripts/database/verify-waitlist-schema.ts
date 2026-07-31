@@ -8,15 +8,20 @@ if (!databaseUrl?.startsWith("postgresql://postgres@127.0.0.1:")) {
   );
 }
 
-const sql = postgres(databaseUrl, { max: 1, prepare: false, idle_timeout: 1 });
+const sql = postgres(databaseUrl, { max: 2, prepare: false, idle_timeout: 1 });
 
 const actorId = "a7000000-0000-4000-8000-000000000001";
 const schoolId = "a7000000-0000-4000-8000-000000000010";
 const tournamentId = "a7000000-0000-4000-8000-000000000020";
+const otherTournamentId = "a7000000-0000-4000-8000-000000000021";
+const thirdTournamentId = "a7000000-0000-4000-8000-000000000022";
 const teamAId = "a7000000-0000-4000-8000-000000000101";
 const teamBId = "a7000000-0000-4000-8000-000000000102";
 const teamCId = "a7000000-0000-4000-8000-000000000103";
 const registrationId = "a7000000-0000-4000-8000-000000000201";
+const wrongTournamentRegistrationId =
+  "a7000000-0000-4000-8000-000000000202";
+const concurrentRegistrationId = "a7000000-0000-4000-8000-000000000203";
 const firstRequestOperationId = "a7000000-0000-4000-8000-000000000301";
 const requeueRequestOperationId = "a7000000-0000-4000-8000-000000000302";
 const promotionRequestOperationId = "a7000000-0000-4000-8000-000000000303";
@@ -50,7 +55,10 @@ type PromotionHistory = {
 };
 
 async function cleanup(): Promise<void> {
-  await sql`DELETE FROM public.tournaments WHERE id = ${tournamentId}`;
+  await sql`
+    DELETE FROM public.tournaments
+    WHERE id IN (${tournamentId}, ${otherTournamentId}, ${thirdTournamentId})
+  `;
   await sql`
     DELETE FROM public.teams WHERE id IN (${teamAId}, ${teamBId}, ${teamCId})
   `;
@@ -99,15 +107,29 @@ async function seedTournamentAndRegistration(): Promise<void> {
       id, organizer_id, host_school_id, gender, region, name, slug, date,
       location, status
     )
-    VALUES (
-      ${tournamentId}, ${actorId}, ${schoolId}, 'mens', 'north',
-      'Waitlist Schema Tournament', 'waitlist-schema-tournament',
-      '2027-07-30', 'Waitlist Gym', 'registration_open'
-    )
+    VALUES
+      (
+        ${tournamentId}, ${actorId}, ${schoolId}, 'mens', 'north',
+        'Waitlist Schema Tournament', 'waitlist-schema-tournament',
+        '2027-07-30', 'Waitlist Gym', 'registration_open'
+      ),
+      (
+        ${otherTournamentId}, ${actorId}, ${schoolId}, 'mens', 'north',
+        'Other Waitlist Schema Tournament', 'other-waitlist-schema-tournament',
+        '2027-07-31', 'Other Waitlist Gym', 'registration_open'
+      ),
+      (
+        ${thirdTournamentId}, ${actorId}, ${schoolId}, 'mens', 'north',
+        'Third Waitlist Schema Tournament', 'third-waitlist-schema-tournament',
+        '2027-08-01', 'Third Waitlist Gym', 'registration_open'
+      )
   `;
   await sql`
     INSERT INTO public.registrations (id, tournament_id, team_id)
-    VALUES (${registrationId}, ${tournamentId}, ${teamBId})
+    VALUES
+      (${registrationId}, ${tournamentId}, ${teamBId}),
+      (${wrongTournamentRegistrationId}, ${otherTournamentId}, ${teamBId}),
+      (${concurrentRegistrationId}, ${tournamentId}, ${teamCId})
   `;
 }
 
@@ -249,11 +271,94 @@ async function verifyResolutionOperationUniqueness(): Promise<void> {
 async function verifyRegistrationUniqueness(): Promise<void> {
   await assert.rejects(
     () => insertWaitlistEntry({
-      teamId: teamCId, requestOperationId: "a7000000-0000-4000-8000-000000000305",
+      teamId: teamBId, requestOperationId: "a7000000-0000-4000-8000-000000000305",
       status: "promoted", resolvedAt: new Date(), resolvedByUserId: actorId,
       resolutionOperationId: duplicateResolutionOperationId, registrationId,
     }),
     "a non-null registration ID can belong to only one waitlist entry"
+  );
+}
+
+async function verifyRegistrationParentOwnership(): Promise<void> {
+  const mismatchedParents = [
+    {
+      description: "a registration for the same team in another tournament",
+      teamId: teamBId,
+      registrationId: wrongTournamentRegistrationId,
+    },
+    {
+      description: "a registration for another team in the same tournament",
+      teamId: teamAId,
+      registrationId,
+    },
+  ];
+  for (const [index, mismatch] of mismatchedParents.entries()) {
+    await assert.rejects(
+      () => insertWaitlistEntry({
+        teamId: mismatch.teamId,
+        requestOperationId: `a7000000-0000-4000-8000-00000000031${index}`,
+        status: "promoted",
+        resolvedAt: new Date(),
+        resolvedByUserId: actorId,
+        resolutionOperationId:
+          `a7000000-0000-4000-8000-00000000041${index}`,
+        registrationId: mismatch.registrationId,
+      }),
+      mismatch.description
+    );
+  }
+}
+
+async function verifyRegistrationParentUpdatesRejected(): Promise<void> {
+  await assert.rejects(
+    () => sql`
+      UPDATE public.registrations SET team_id = ${teamAId}
+      WHERE id = ${registrationId}
+    `,
+    "a linked registration cannot move to another team"
+  );
+  await assert.rejects(
+    () => sql`
+      UPDATE public.registrations SET tournament_id = ${thirdTournamentId}
+      WHERE id = ${registrationId}
+    `,
+    "a linked registration cannot move to another tournament"
+  );
+}
+
+async function verifyConcurrentParentUpdateCannotBreakOwnership(): Promise<void> {
+  let releaseParentUpdate = () => {};
+  let reportParentUpdated = () => {};
+  const parentUpdated = new Promise<void>((resolve) => {
+    reportParentUpdated = resolve;
+  });
+  const allowCommit = new Promise<void>((resolve) => {
+    releaseParentUpdate = resolve;
+  });
+  const parentUpdate = sql.begin(async (transaction) => {
+    await transaction`
+      UPDATE public.registrations SET team_id = ${teamAId}
+      WHERE id = ${concurrentRegistrationId}
+    `;
+    reportParentUpdated();
+    await allowCommit;
+  });
+  await parentUpdated;
+  const linkAttempt = insertWaitlistEntry({
+    teamId: teamCId,
+    requestOperationId: "a7000000-0000-4000-8000-000000000312",
+    status: "promoted",
+    resolvedAt: new Date(),
+    resolvedByUserId: actorId,
+    resolutionOperationId: "a7000000-0000-4000-8000-000000000412",
+    registrationId: concurrentRegistrationId,
+  });
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  releaseParentUpdate();
+  await parentUpdate;
+  await assert.rejects(
+    () => linkAttempt,
+    "a concurrent parent update cannot leave a cross-team waitlist link"
   );
 }
 
@@ -332,7 +437,10 @@ async function verifyBrowserPrivileges(): Promise<void> {
 }
 
 async function verifyPromotionHistoryAndPrivileges(): Promise<void> {
+  await verifyRegistrationParentOwnership();
+  await verifyConcurrentParentUpdateCannotBreakOwnership();
   const promotedEntry = await createPromotedEntry();
+  await verifyRegistrationParentUpdatesRejected();
   await verifyResolutionOperationUniqueness();
   await verifyRegistrationUniqueness();
   await verifyDeletedRegistrationHistory(promotedEntry);

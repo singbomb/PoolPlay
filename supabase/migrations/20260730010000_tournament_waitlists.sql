@@ -73,3 +73,65 @@ ALTER TABLE public.tournament_waitlist_entries ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON TABLE public.tournament_waitlist_entries FROM anon, authenticated;
 REVOKE ALL ON SEQUENCE public.tournament_waitlist_entries_queue_position_seq
   FROM anon, authenticated;
+
+CREATE OR REPLACE FUNCTION
+  app_private.enforce_waitlist_registration_ownership()
+RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = ''
+AS $function$
+BEGIN
+  IF TG_TABLE_NAME = 'registrations' THEN
+    IF EXISTS (
+      SELECT 1
+      FROM public.tournament_waitlist_entries waitlist_entry
+      WHERE waitlist_entry.registration_id = OLD.id
+        AND (
+          waitlist_entry.tournament_id <> NEW.tournament_id
+          OR waitlist_entry.team_id <> NEW.team_id
+        )
+    ) THEN
+      RAISE EXCEPTION
+        'Linked waitlist registration ownership cannot change'
+        USING ERRCODE = '23503';
+    END IF;
+
+    RETURN NEW;
+  END IF;
+
+  IF NEW.registration_id IS NULL THEN
+    RETURN NEW;
+  END IF;
+
+  PERFORM registration_row.id
+  FROM public.registrations registration_row
+  WHERE registration_row.id = NEW.registration_id
+    AND registration_row.tournament_id = NEW.tournament_id
+    AND registration_row.team_id = NEW.team_id
+  FOR SHARE;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION
+      'Waitlist registration must belong to the same tournament and team'
+      USING ERRCODE = '23503';
+  END IF;
+
+  RETURN NEW;
+END
+$function$;
+
+REVOKE ALL ON FUNCTION
+  app_private.enforce_waitlist_registration_ownership()
+  FROM PUBLIC, anon, authenticated;
+
+CREATE TRIGGER tournament_waitlist_entries_enforce_registration_ownership
+BEFORE INSERT OR UPDATE OF registration_id, tournament_id, team_id
+ON public.tournament_waitlist_entries
+FOR EACH ROW
+EXECUTE FUNCTION app_private.enforce_waitlist_registration_ownership();
+
+CREATE TRIGGER registrations_enforce_waitlist_ownership
+BEFORE UPDATE OF tournament_id, team_id
+ON public.registrations
+FOR EACH ROW
+EXECUTE FUNCTION app_private.enforce_waitlist_registration_ownership();
