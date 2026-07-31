@@ -388,9 +388,13 @@ git commit -m "feat: place full registrations on waitlist"
 
 **Files:**
 - Create: `src/lib/tournaments/waitlist-operations.ts`
+- Create: `src/lib/tournaments/waitlist-selection.ts` for the internal FIFO
+  selection contract used by production and focused unit tests
 - Create: `src/lib/tournaments/waitlist-operations.test.ts`
 - Modify: `src/lib/tournaments/registration-roster-mutations.ts`
 - Modify: `scripts/database/verify-registration-roster-concurrency.ts`
+- Create: `scripts/database/verify-waitlist-promotion.ts` when needed to keep
+  promotion scenarios isolated and verifier files within 500 lines
 
 **Interfaces:**
 - Produces:
@@ -470,6 +474,11 @@ select waiting candidates in queue-position order with current team/school
 eligibility. Create one pending registration, payment, and
 `registration_status_events` row with reason `waitlist_promoted`; then resolve
 the waitlist row in the same transaction.
+
+Scope promotion replay lookup by both tournament ID and operation ID. Verify
+promotion rejects participant/captain authority without effects and accepts
+current host authority. Keep database scenario groups isolated so promotion
+state cannot contaminate later registration replay checks.
 
 Withdrawal/removal update only waiting rows under the same tournament lock and
 record resolution metadata. Existing active-registration withdrawal/removal
