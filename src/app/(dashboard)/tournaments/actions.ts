@@ -33,11 +33,12 @@ import {
   pools,
   brackets,
 } from "@/lib/db/schema";
-import { eq, and, ne, inArray, or } from "drizzle-orm";
+import { eq, and, ne, inArray, or, count } from "drizzle-orm";
 import { requireUser, isAdmin } from "@/lib/auth";
 import {
   createTournamentSchema,
   createDivisionSchema,
+  registrationAvailabilitySchema,
   updateMatchFormatSchema,
 } from "@/lib/validators";
 import { flagBlockedContent } from "@/lib/admin/content-flags";
@@ -81,6 +82,10 @@ import {
   OperationConflictError,
   OperationValidationError,
 } from "@/lib/tournaments/competition-operation-rules";
+import {
+  promoteNextWaitlistedTeamAtomically,
+  removeWaitlistEntryAtomically,
+} from "@/lib/tournaments/waitlist-operations";
 import { isCreatablePlayFormat } from "@/lib/labels/play-format";
 import {
   invalidatePublicTournamentCaches,
@@ -101,6 +106,16 @@ function competitionOperationError(error: unknown): string {
   }
   console.error("Competition operation failed", error);
   return "Could not update registrations. Try again.";
+}
+
+function waitlistDomainError(error: unknown): string | null {
+  if (
+    error instanceof OperationConflictError ||
+    error instanceof OperationValidationError
+  ) {
+    return error.message;
+  }
+  return null;
 }
 
 export async function createTournament(formData: FormData) {
@@ -356,6 +371,113 @@ export async function updateTournamentListingDetails(
     location,
     address,
   };
+}
+
+export async function updateTournamentRegistrationAvailability(
+  tournamentId: string,
+  values: { capacity: number | null; deadline: string | null }
+) {
+  const user = await requireUser();
+  const parsed = registrationAvailabilitySchema.safeParse(values);
+  if (!parsed.success) {
+    const error = parsed.error.issues[0]?.message;
+    return { error: error ?? "Enter valid registration availability settings" };
+  }
+  const result = await db.transaction(async (tx) => {
+    const executor = tx as unknown as typeof db;
+    const tournament = await loadLockedTournamentForOrganizer(
+      tournamentId,
+      user.id,
+      executor
+    );
+    if (!tournament) {
+      return { error: "Only the organizer can edit registration availability" };
+    }
+    const [row] = await executor
+      .select({ value: count() })
+      .from(registrations)
+      .where(eq(registrations.tournamentId, tournamentId));
+    const activeCount = row?.value ?? 0;
+    if (parsed.data.capacity != null && parsed.data.capacity < activeCount) {
+      return { error: `Capacity cannot be below ${activeCount} active registrations` };
+    }
+    await executor
+      .update(tournaments)
+      .set({
+        registrationCapacity: parsed.data.capacity,
+        registrationDeadline: parsed.data.deadline
+          ? new Date(parsed.data.deadline)
+          : null,
+        updatedAt: new Date(),
+      })
+      .where(eq(tournaments.id, tournamentId));
+    return { success: true as const };
+  });
+  if ("error" in result) return result;
+
+  revalidatePath("/tournaments");
+  revalidatePath("/explore");
+  revalidatePath("/dashboard");
+  revalidatePath("/tournaments/[slug]", "page");
+  revalidatePath("/tournaments/[slug]/register", "page");
+  await invalidatePublicTournamentCachesByIds([tournamentId], { listing: true });
+  return { success: true as const };
+}
+
+export async function promoteNextWaitlistedTeam(
+  tournamentId: string,
+  operationId: string
+) {
+  const user = await requireUser();
+  try {
+    const result = await promoteNextWaitlistedTeamAtomically({
+      tournamentId,
+      actorUserId: user.id,
+      operationId,
+    });
+    revalidatePath("/tournaments");
+    revalidatePath("/explore");
+    revalidatePath("/dashboard");
+    revalidatePath("/tournaments/[slug]", "page");
+    revalidatePath("/tournaments/[slug]/register", "page");
+    await invalidatePublicTournamentCachesByIds([tournamentId], {
+      listing: true,
+    });
+    return { success: true as const, teamId: result.teamId };
+  } catch (error) {
+    const message = waitlistDomainError(error);
+    if (message) return { error: message };
+    console.error("Waitlist promotion failed", error);
+    throw new Error("Waitlist promotion failed");
+  }
+}
+
+export async function removeWaitlistedTeam(
+  tournamentId: string,
+  waitlistEntryId: string
+) {
+  const user = await requireUser();
+  try {
+    await removeWaitlistEntryAtomically({
+      tournamentId,
+      waitlistEntryId,
+      actorUserId: user.id,
+    });
+    revalidatePath("/tournaments");
+    revalidatePath("/explore");
+    revalidatePath("/dashboard");
+    revalidatePath("/tournaments/[slug]", "page");
+    revalidatePath("/tournaments/[slug]/register", "page");
+    await invalidatePublicTournamentCachesByIds([tournamentId], {
+      listing: true,
+    });
+    return { success: true as const };
+  } catch (error) {
+    const message = waitlistDomainError(error);
+    if (message) return { error: message };
+    console.error("Waitlist removal failed", error);
+    throw new Error("Waitlist removal failed");
+  }
 }
 
 const PACKET_NOTES_MAX_LENGTH = 12000;

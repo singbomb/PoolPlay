@@ -12,6 +12,21 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, it } from "node:test";
+import * as validators from "@/lib/validators";
+
+type AvailabilitySchema = {
+  safeParse(input: unknown):
+    | { success: true; data: { capacity: number | null; deadline: string | null } }
+    | { success: false; error: { issues: Array<{ message: string }> } };
+};
+
+function availabilitySchema(): AvailabilitySchema {
+  const schema = (validators as Record<string, unknown>)[
+    "registrationAvailabilitySchema"
+  ];
+  assert.ok(schema, "Missing registrationAvailabilitySchema");
+  return schema as AvailabilitySchema;
+}
 
 const actionManifest: Record<string, string[]> = {
   "src/app/(dashboard)/tournaments/actions.ts": [
@@ -30,6 +45,9 @@ const actionManifest: Record<string, string[]> = {
     "setRegistrationDivision",
     "bulkAssignRegistrationsToDivision",
     "bulkRemoveRegistrations",
+    "updateTournamentRegistrationAvailability",
+    "promoteNextWaitlistedTeam",
+    "removeWaitlistedTeam",
   ],
   "src/app/(dashboard)/tournaments/[slug]/brackets/actions.ts": [
     "updatePoolSeeding",
@@ -91,6 +109,9 @@ const idBasedInvalidationManifest: Record<string, string[]> = {
     "setRegistrationDivision",
     "bulkAssignRegistrationsToDivision",
     "bulkRemoveRegistrations",
+    "updateTournamentRegistrationAvailability",
+    "promoteNextWaitlistedTeam",
+    "removeWaitlistedTeam",
   ],
   "src/app/(dashboard)/tournaments/[slug]/brackets/actions.ts": [
     "updatePoolSeeding",
@@ -243,4 +264,53 @@ describe("public tournament cache invalidation policy", () => {
     );
     assert.match(source, /\.for\("update"\)|FOR UPDATE/i);
   });
+
+  it("registration availability is authorized and counted under one lock", () => {
+    const source = readFileSync(
+      path.join(process.cwd(), "src/app/(dashboard)/tournaments/actions.ts"),
+      "utf8"
+    );
+    const body = functionBody(source, "updateTournamentRegistrationAvailability");
+    assert.match(body, /db\.transaction/);
+    assert.match(body, /loadLockedTournamentForOrganizer/);
+    assert.match(body, /registrations/);
+    assert.match(body, /registrationCapacity/);
+    assert.match(body, /registrationDeadline/);
+  });
+});
+
+describe("registration availability validation", () => {
+  it("normalizes blank capacity and deadline values to null", () => {
+    const result = availabilitySchema().safeParse({
+      capacity: "  ",
+      deadline: "",
+    });
+    assert.equal(result.success, true);
+    if (result.success) {
+      assert.deepEqual(result.data, { capacity: null, deadline: null });
+    }
+  });
+
+  for (const capacity of [0, -1, 1.5]) {
+    it(`rejects invalid capacity ${capacity}`, () => {
+      const result = availabilitySchema().safeParse({
+        capacity,
+        deadline: null,
+      });
+      assert.equal(result.success, false);
+      if (!result.success) {
+        assert.match(result.error.issues[0]?.message ?? "", /positive integer/i);
+      }
+    });
+  }
+
+  for (const deadline of ["tomorrow", "2026-02-30T12:00:00Z"] ) {
+    it(`rejects invalid deadline ${deadline}`, () => {
+      const result = availabilitySchema().safeParse({ capacity: null, deadline });
+      assert.equal(result.success, false);
+      if (!result.success) {
+        assert.match(result.error.issues[0]?.message ?? "", /valid.*timezone/i);
+      }
+    });
+  }
 });
