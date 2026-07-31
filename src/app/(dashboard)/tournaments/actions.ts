@@ -75,6 +75,7 @@ import {
   removeDivisionPreservingRegistrationsAtomically,
   removeRegistrationsAtomically,
 } from "@/lib/tournaments/registration-roster-mutations";
+import { registrationAvailabilityLockedStateError } from "@/lib/tournaments/registrations";
 import {
   OperationConflictError,
   OperationValidationError,
@@ -369,6 +370,10 @@ export async function updateTournamentRegistrationAvailability(
     if (!tournament) {
       return { error: "Only the organizer can edit registration availability" };
     }
+    const lockedStateError = registrationAvailabilityLockedStateError(
+      tournament.date
+    );
+    if (lockedStateError) return { error: lockedStateError };
     const [row] = await executor
       .select({ value: count() })
       .from(registrations)

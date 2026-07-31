@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import type postgres from "postgres";
 import type { db } from "../../src/lib/db";
 import { placementTeamIds } from "./verify-registration-placement";
+import { assertSingleExpectedRaceRejection } from "./verify-concurrency-errors";
+import { settlePromotionsAfterObservedTournamentLock } from "./verify-waitlist-promotion-race";
 
 type DatabaseSql = postgres.Sql;
 type WaitlistDatabase = Pick<typeof db, "transaction">;
@@ -12,7 +14,6 @@ type WaitlistContext = {
   tournamentId: string;
   database?: WaitlistDatabase;
 };
-
 export const waitlistCaptainId = "f0000000-0000-4000-8000-000000000003";
 export const waitlistHostOfficerId =
   "f0000000-0000-4000-8000-000000000005";
@@ -75,7 +76,6 @@ async function seedWaitlist(
     `;
   }
 }
-
 async function effectCounts(
   context: WaitlistContext,
   tournamentId: string = context.tournamentId
@@ -339,17 +339,17 @@ async function verifyWaitlistResolution(context: WaitlistContext): Promise<void>
 }
 
 async function verifyPromotionRace(context: WaitlistContext): Promise<void> {
-  const { promoteNextWaitlistedTeamAtomically } = await import(
-    "../../src/lib/tournaments/waitlist-operations"
-  );
+  const { promoteNextWaitlistedTeamAtomically } = await import("../../src/lib/tournaments/waitlist-operations");
   await resetWaitlistState(context);
   await seedWaitlist(context, placementTeamIds.slice(1, 3));
-  const race = await Promise.allSettled(promotionOperationIds.map((operationId) =>
-    promoteNextWaitlistedTeamAtomically({ tournamentId: context.tournamentId,
-      actorUserId: context.actorId, operationId }, context.database)
-  ));
-  assert.equal(race.filter((result) => result.status === "fulfilled").length, 1);
-  assert.equal(race.filter((result) => result.status === "rejected").length, 1);
+  const contenders = promotionOperationIds.map((operationId) => () =>
+    promoteNextWaitlistedTeamAtomically({
+      tournamentId: context.tournamentId, actorUserId: context.actorId,
+      operationId }, context.database));
+  const race = await settlePromotionsAfterObservedTournamentLock(context.sql, context.tournamentId, contenders);
+  assertSingleExpectedRaceRejection(race,
+    "No registration slots are available for waitlist promotion.",
+    "concurrent promotion");
   assert.deepEqual(await effectCounts(context), {
     registrations: 1, payments: 1, promotionEvents: 1,
     promoted: 1, waiting: 1,

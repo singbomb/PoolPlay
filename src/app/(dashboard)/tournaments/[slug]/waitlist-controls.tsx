@@ -31,7 +31,7 @@ import {
 
 export type OrganizerWaitlistRow = {
   id: string;
-  position: number;
+  queueRank: number;
   teamName: string;
   schoolName: string;
   requestedAt: string;
@@ -301,7 +301,7 @@ export function WaitlistControls({
   );
 }
 
-function WaitlistTable({
+export function WaitlistTable({
   rows,
   canManage,
   busy,
@@ -366,7 +366,7 @@ function WaitlistTableRow({
 }) {
   return (
     <tr>
-      <td className="px-2 py-2">{row.position}</td>
+      <td className="px-2 py-2">{row.queueRank}</td>
       <td className="px-2 py-2 font-medium">{row.teamName}</td>
       <td className="px-2 py-2">{row.schoolName}</td>
       <td className="px-2 py-2">

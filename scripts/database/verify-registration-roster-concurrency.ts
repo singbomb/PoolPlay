@@ -11,6 +11,12 @@ import {
   waitlistHostOfficerId,
   waitlistReplayTournamentId,
 } from "./verify-waitlist-promotion";
+import { assertExpectedRejection } from "./verify-concurrency-errors";
+import {
+  schoolDeletionTournamentId,
+  verifySchoolDeletionWaitsBehindPlacement,
+  waitForLockWait,
+} from "./verify-registration-school-deletion-race";
 const databaseUrl = process.env.POOLPLAY_BOOTSTRAP_DATABASE_URL;
 if (!databaseUrl?.startsWith("postgresql://postgres@127.0.0.1:")) {
   throw new Error(
@@ -84,17 +90,18 @@ async function verifyPlacementWaitsForSchoolRejection(): Promise<void> {
     (error: unknown) => ({ status: "rejected" as const, error })
   ).finally(() => { settled = true; });
   try {
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    await waitForLockWait(sql, "schools", "FOR SHARE");
     assert.equal(settled, false, "placement must wait for school eligibility");
   } finally {
     allowCommit.resolve();
   }
   await rejection;
   const outcome = await placement;
-  assert.equal(outcome.status, "rejected");
-  if (outcome.status === "rejected") {
-    assert.match(String(outcome.error), /verified|approved/i);
-  }
+  assertExpectedRejection(
+    outcome,
+    "This team belongs to a school that is not verified yet and cannot register for tournaments.",
+    "placement"
+  );
   assert.equal(await registrationEffectCount(), 0);
   await sql`UPDATE public.schools SET verification_status = 'verified'
     WHERE id = ${schoolId}`;
@@ -125,83 +132,41 @@ async function verifyPromotionWaitsForSchoolDetachment(): Promise<void> {
   const promotion = promoteNextWaitlistedTeamAtomically({
     tournamentId, actorUserId: actorId,
     operationId: promotionEligibilityOperationId,
-  }).then(() => true, () => false).finally(() => { settled = true; });
+  }).then(
+    () => ({ status: "fulfilled" as const }),
+    (error: unknown) => ({ status: "rejected" as const, error })
+  ).finally(() => { settled = true; });
   try {
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    await waitForLockWait(sql, "teams", "FOR SHARE");
     assert.equal(settled, false, "promotion must wait for team detachment");
   } finally {
     allowCommit.resolve();
   }
   await detachment;
-  assert.equal(await promotion, false);
+  const outcome = await promotion;
+  assertExpectedRejection(
+    outcome,
+    "No currently eligible teams are waiting for this tournament.",
+    "promotion"
+  );
   assert.equal(await registrationEffectCount(), 1,
     "only the unresolved waiting row may remain");
-}
-
-function assertEligibilityRejection(outcome:
-  | { status: "fulfilled" }
-  | { status: "rejected"; error: unknown }
-): void {
-  assert.equal(outcome.status, "rejected");
-  if (outcome.status !== "rejected") return;
-  assert.notEqual((outcome.error as { code?: string })?.code, "40P01",
-    "placement must not be accepted as a deadlock victim");
-  assert.match(String(outcome.error), /verified|approved/i);
-}
-
-async function verifySchoolDeletionWaitsBehindPlacement(): Promise<void> {
-  const { registerTeamsAtomically } = await import(
-    "../../src/lib/tournaments/registrations"
-  );
-  const { deleteSchoolWithEligibilityLocks } = await import(
-    "../../src/lib/schools/school-deletion"
-  );
-  const updateStarted = deferred();
-  const allowCommit = deferred();
-  const rejection = sql.begin(async (adminTx) => {
-    await adminTx`UPDATE public.schools SET verification_status = 'rejected'
-      WHERE id = ${schoolId}`;
-    updateStarted.resolve();
-    await allowCommit.promise;
-  });
-  await updateStarted.promise;
-  let placementSettled = false;
-  let deletionSettled = false;
-  let gateError: unknown;
-  const placement = registerTeamsAtomically({
-    tournamentId, teamIds: [placementTeamIds[0]],
-    actor: { id: actorId, role: "captain" },
-    operationId: deletionEligibilityOperationId,
-  }).then(
-    () => ({ status: "fulfilled" as const }),
-    (error: unknown) => ({ status: "rejected" as const, error })
-  ).finally(() => { placementSettled = true; });
-  let deletion: Promise<boolean> | undefined;
-  try {
-    await new Promise((resolve) => setTimeout(resolve, 100));
-    assert.equal(placementSettled, false, "placement must wait for school");
-    deletion = deleteSchoolWithEligibilityLocks({
-      schoolId,
-      authorize: async () => null,
-      afterCommit: async () => {},
-    }).then((result) => result.ok, () => false)
-      .finally(() => { deletionSettled = true; });
-    await new Promise((resolve) => setTimeout(resolve, 100));
-    assert.equal(deletionSettled, false, "school deletion must wait for team");
-  } catch (error) {
-    gateError = error;
-  } finally {
-    allowCommit.resolve();
-  }
-  await rejection;
-  assertEligibilityRejection(await placement);
-  if (deletion) assert.equal(await deletion, true);
-  if (gateError) throw gateError;
+  await sql`DELETE FROM public.tournament_waitlist_entries
+    WHERE tournament_id = ${tournamentId} AND status = 'waiting'`;
+  assert.equal(await registrationEffectCount(), 0,
+    "promotion eligibility scenario must not leak into replay checks");
 }
 async function cleanup(): Promise<void> {
   await sql`DELETE FROM public.tournaments
-    WHERE id IN (${tournamentId}, ${waitlistReplayTournamentId})`;
-  await sql`DELETE FROM public.teams WHERE school_id = ${schoolId}`;
+    WHERE id IN (
+      ${tournamentId}, ${waitlistReplayTournamentId},
+      ${schoolDeletionTournamentId}
+    )`;
+  await sql`DELETE FROM public.teams
+    WHERE id IN (
+      ${teamId}, ${placementTeamIds[0]}, ${placementTeamIds[1]},
+      ${placementTeamIds[2]}
+    )`;
   await sql`DELETE FROM public.schools WHERE id = ${schoolId}`;
   await sql`DELETE FROM public.users
     WHERE id IN (${actorId}, ${waitlistCaptainId}, ${waitlistHostOfficerId})`;
@@ -464,7 +429,10 @@ async function main(): Promise<void> {
     await verifyWaitlistPromotion(sql, { actorId, schoolId, tournamentId });
     await verifyPromotionWaitsForSchoolDetachment();
     await verifyDurableReplayAndPoolCleanup();
-    await verifySchoolDeletionWaitsBehindPlacement();
+    await verifySchoolDeletionWaitsBehindPlacement({
+      sql, actorId, schoolId, sourceTournamentId: tournamentId,
+      operationId: deletionEligibilityOperationId,
+    });
     console.log(
       "Verified atomic registration placement, durable replay, and roster/pool cleanup."
     );

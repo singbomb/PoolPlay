@@ -52,6 +52,7 @@ import {
   lockRegistrationEligibilityRows,
   type LockedRegistrationTeam,
 } from "@/lib/tournaments/registration-eligibility-locks";
+import { isTournamentArchived } from "@/lib/tournament-status";
 
 type DbClient = PaymentDbClient;
 type RegistrationDatabase = Pick<typeof db, "transaction">;
@@ -64,6 +65,24 @@ export type RegistrationPlacementResult = {
   waitlistedCount: number;
   replayed: boolean;
 };
+
+export function registrationAvailabilityLockedStateError(
+  tournamentDate: string,
+  today?: string
+): string | null {
+  return isTournamentArchived(tournamentDate, today)
+    ? "Archived tournament registration availability cannot be changed."
+    : null;
+}
+
+export function registrationPlacementCachePolicy(
+  replayed: boolean
+): { listing: boolean; revalidateRoutePatterns: boolean } {
+  return {
+    listing: !replayed,
+    revalidateRoutePatterns: !replayed,
+  };
+}
 
 function isUniqueViolation(e: unknown): boolean {
   if (

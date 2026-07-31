@@ -37,6 +37,7 @@ import {
   type UserForPermissions,
 } from "@/lib/tournaments/permissions";
 import { teamRegistrationBlockReason } from "@/lib/tournaments/registration-eligibility";
+import { withTournamentQueueRanks } from "@/lib/tournaments/waitlist-rank";
 import { getTeamsWaiverSummary } from "@/lib/tournaments/waiver-compliance";
 import { getPaymentsByRegistrationIds } from "@/lib/tournaments/payment-compliance";
 import { RegistrationList } from "../registration-list";
@@ -153,9 +154,9 @@ function organizerWaitlistRows(
   tournamentGender: Tournament["gender"]
 ): OrganizerWaitlistRow[] {
   const registeredTeamIds = new Set(registrationRows.map((row) => row.teamId));
-  return waitingRows.map((row) => ({
+  return withTournamentQueueRanks(waitingRows).map((row) => ({
     id: row.id,
-    position: row.position,
+    queueRank: row.queueRank,
     teamName: row.teamName,
     schoolName: row.schoolName ?? row.teamUniversity ?? "Independent team",
     requestedAt: row.requestedAt.toISOString(),

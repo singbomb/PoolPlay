@@ -38,6 +38,7 @@ import {
 } from "@/lib/tournaments/permissions";
 import {
   MAX_TEAM_REGISTRATION_BATCH_SIZE,
+  registrationPlacementCachePolicy,
   registerTeamsAtomically,
   waitingTeamIdsForTournament,
 } from "@/lib/tournaments/registrations";
@@ -102,11 +103,18 @@ export async function registerTeams(
     return { error: "Could not register teams. Try again." };
   }
 
-  revalidatePath("/tournaments/[slug]", "page");
-  revalidatePath("/tournaments/[slug]/register", "page");
-  await invalidatePublicTournamentCachesByIds([tournamentId], {
-    listing: true,
-  });
+  const cachePolicy = registrationPlacementCachePolicy(result.replayed);
+  if (cachePolicy.revalidateRoutePatterns) {
+    revalidatePath("/tournaments/[slug]", "page");
+    revalidatePath("/tournaments/[slug]/register", "page");
+  }
+  // Durable replays still refresh tournament detail after an uncertain response.
+  // The public listing self-refreshes within 60 seconds, so suppressing its tag
+  // on replays prevents one operation ID from causing global cache churn.
+  await invalidatePublicTournamentCachesByIds(
+    [tournamentId],
+    { listing: cachePolicy.listing }
+  );
   return {
     success: true as const,
     acceptedCount: result.acceptedCount,

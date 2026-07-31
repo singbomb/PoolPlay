@@ -359,7 +359,7 @@ describe("public tournament cache invalidation policy", () => {
       "deleteTeamWithTournamentLocks",
     ],
   ] as const) {
-    it(`${actionName} expires listing counts only after commit`, () => {
+    it(`${actionName} applies listing invalidation only after commit`, () => {
       const source = readFileSync(path.join(process.cwd(), file), "utf8");
       const body = functionBody(source, actionName);
       const success = body.indexOf(successBoundary);
@@ -368,7 +368,15 @@ describe("public tournament cache invalidation policy", () => {
       );
       assert.notEqual(success, -1);
       assert.ok(success < invalidation);
-      assert.match(body.slice(invalidation), /listing:\s*true/);
+      if (actionName === "registerTeams") {
+        const policy = body.indexOf(
+          "registrationPlacementCachePolicy(result.replayed)"
+        );
+        assert.ok(success < policy);
+        assert.ok(policy < invalidation);
+      } else {
+        assert.match(body.slice(invalidation), /listing:\s*true/);
+      }
       const catchIndex = body.indexOf("catch");
       if (successBoundary === "deleteTeamWithTournamentLocks") {
         assert.match(body.slice(success, invalidation), /afterCommit/);
