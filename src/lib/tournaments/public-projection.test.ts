@@ -28,6 +28,8 @@ function releasedSource(): PublicTournamentProjectionSource {
       location: "Cleveland Fieldhouse",
       address: "100 Public Ave",
       status: "in_progress",
+      registrationCapacity: 24,
+      registrationDeadline: new Date("2027-03-01T17:00:00.000Z"),
       gender: "mens",
       region: "central",
       matchFormat: "two_with_tiebreak",
@@ -166,6 +168,19 @@ function releasedSource(): PublicTournamentProjectionSource {
       { id: "team-secret", name: "Secret Team", university: "Private U" },
     ],
     courts: [{ id: "court-1", name: "Court 1" }],
+    registrationAvailability: Object.assign(
+      { registeredCount: 24, waitlistCount: 3 },
+      {
+        waitingEntries: [
+          {
+            teamId: "waiting-team-private-id",
+            teamName: "Waiting Team",
+            university: "Waiting Team University",
+            requestedByUserId: "waiting-user-private-id",
+          },
+        ],
+      }
+    ),
     sets: [
       {
         matchId: "pool-match",
@@ -263,6 +278,22 @@ describe("buildPublicTournamentProjection", () => {
     );
   });
 
+  it("exposes only aggregate registration availability", () => {
+    const projection = buildPublicTournamentProjection(releasedSource());
+
+    assert.ok(projection);
+    assert.deepEqual(projection.registrationAvailability, {
+      capacity: 24,
+      deadline: "2027-03-01T17:00:00.000Z",
+      registeredCount: 24,
+      waitlistCount: 3,
+    });
+    assert.doesNotMatch(
+      JSON.stringify(projection),
+      /Waiting Team|Waiting Team University|waiting-team-private-id|waiting-user-private-id/
+    );
+  });
+
   it("keeps conditional bracket context out of the public schedule", () => {
     const projection = buildPublicTournamentProjection(releasedSource());
 
@@ -295,6 +326,19 @@ describe("buildPublicTournamentListProjection", () => {
         status: "registration_open",
         gender: "mens",
         region: "central",
+        registrationAvailability: Object.assign(
+          {
+            capacity: 24,
+            deadline: "2027-03-01T17:00:00.000Z",
+            registeredCount: 24,
+            waitlistCount: 3,
+          },
+          {
+            teamName: "Waiting Team",
+            university: "Waiting Team University",
+            requestedByUserId: "waiting-user-private-id",
+          }
+        ),
         hostSchool: {
           id: "school-private-id",
           contactEmail: "private@example.com",
@@ -315,6 +359,12 @@ describe("buildPublicTournamentListProjection", () => {
         status: "registration_open",
         gender: "mens",
         region: "central",
+        registrationAvailability: {
+          capacity: 24,
+          deadline: "2027-03-01T17:00:00.000Z",
+          registeredCount: 24,
+          waitlistCount: 3,
+        },
         hostSchool: {
           name: "Case Western Reserve University",
           slug: "case-western-reserve",
@@ -322,6 +372,9 @@ describe("buildPublicTournamentListProjection", () => {
         },
       },
     ]);
-    assert.doesNotMatch(JSON.stringify(projection), /private-id/);
+    assert.doesNotMatch(
+      JSON.stringify(projection),
+      /private-id|Waiting Team|Waiting Team University/
+    );
   });
 });

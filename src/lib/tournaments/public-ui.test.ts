@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { createElement } from "react";
+import type { ComponentType } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import {
   PublicMatchTime,
@@ -35,6 +36,12 @@ const publicView: PublicTournamentProjection = {
     brackets: 0,
     matches: 1,
     liveMatches: 1,
+  },
+  registrationAvailability: {
+    capacity: 24,
+    deadline: "2027-03-01T17:00:00.000Z",
+    registeredCount: 24,
+    waitlistCount: 3,
   },
   schedule: [
     {
@@ -185,5 +192,86 @@ describe("public tournament UI", () => {
     assert.doesNotMatch(html, /Registration open/);
     assert.doesNotMatch(html, /Sign in to register/);
     assert.doesNotMatch(html, /Checks for updates/);
+  });
+
+  it("renders aggregate availability without claiming queued capacity is open", () => {
+    const html = renderToStaticMarkup(
+      createElement(PublicTournamentDetail, {
+        authProfile: null,
+        view: publicView,
+      })
+    );
+
+    assert.match(html, /24 \/ 24 teams registered/);
+    assert.match(html, /March 1, 2027[^<]*5:00 PM UTC/);
+    assert.match(html, /3 teams waiting/);
+    assert.match(html, /join the existing queue/i);
+    assert.doesNotMatch(html, /slots? available/i);
+  });
+
+  it("renders unlimited capacity with the active registration count", () => {
+    const html = renderToStaticMarkup(
+      createElement(PublicTournamentDetail, {
+        authProfile: null,
+        view: {
+          ...publicView,
+          registrationAvailability: {
+            capacity: null,
+            deadline: null,
+            registeredCount: 60,
+            waitlistCount: 0,
+          },
+        },
+      })
+    );
+
+    assert.match(html, /Unlimited capacity/);
+    assert.match(html, /60 teams registered/);
+    assert.match(html, /No teams waiting/);
+  });
+
+  it("renders applicant-only queue positions with withdrawal controls", async () => {
+    const loaded = await import(
+      "@/app/(dashboard)/tournaments/[slug]/register/page"
+    );
+    const pageExports = loaded as unknown as {
+      ApplicantWaitlistEntries?: unknown;
+      default?: { ApplicantWaitlistEntries?: unknown };
+    };
+    const ApplicantWaitlistEntries =
+      pageExports.ApplicantWaitlistEntries ??
+      pageExports.default?.ApplicantWaitlistEntries;
+
+    assert.equal(typeof ApplicantWaitlistEntries, "function");
+    const html = renderToStaticMarkup(
+      createElement(
+        ApplicantWaitlistEntries as ComponentType<{
+          rows: Array<{
+            teamId: string;
+            teamName: string;
+            university: string;
+            queuePosition: number;
+          }>;
+          withdrawAction: string;
+        }>,
+        {
+          rows: [
+            {
+              teamId: "captain-team-id",
+              teamName: "Captain Team",
+              university: "Captain University",
+              queuePosition: 7,
+            },
+          ],
+          withdrawAction: "/withdraw-own-team",
+        }
+      )
+    );
+
+    assert.match(html, /Captain Team/);
+    assert.match(html, /Captain University/);
+    assert.match(html, /Queue position 7/);
+    assert.match(html, />Withdraw from waitlist</);
+    assert.doesNotMatch(html, /Other Waiting Team|Other University/);
   });
 });

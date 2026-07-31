@@ -51,6 +51,86 @@ function useLocalToday(): string {
   return useSyncExternalStore(subscribeToLocalDate, todayISO, () => "");
 }
 
+function formatRegistrationDeadline(value: string): string {
+  return new Intl.DateTimeFormat("en-US", {
+    timeZone: "UTC",
+    month: "long",
+    day: "numeric",
+    year: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+    hour12: true,
+    timeZoneName: "short",
+  }).format(new Date(value));
+}
+
+export function PublicRegistrationAvailability({
+  availability,
+}: {
+  availability: PublicTournamentProjection["registrationAvailability"];
+}) {
+  const capacity = availability.capacity;
+  const registeredLabel =
+    capacity == null
+      ? `${availability.registeredCount} teams registered`
+      : `${availability.registeredCount} / ${capacity} teams registered`;
+  const waitingLabel =
+    availability.waitlistCount === 0
+      ? "No teams waiting"
+      : `${availability.waitlistCount} ${availability.waitlistCount === 1 ? "team" : "teams"} waiting`;
+  return (
+    <div className="grid gap-3 rounded-lg border border-border/70 bg-card/70 p-4 sm:grid-cols-3">
+      <AvailabilityMetric
+        label="Capacity"
+        detail={capacity == null ? registeredLabel : null}
+      >
+        {capacity == null ? "Unlimited capacity" : registeredLabel}
+      </AvailabilityMetric>
+      <AvailabilityMetric label="Deadline">
+        <span>
+          {availability.deadline ? (
+            <time dateTime={availability.deadline}>
+              {formatRegistrationDeadline(availability.deadline)}
+            </time>
+          ) : (
+            "No registration deadline"
+          )}
+        </span>
+      </AvailabilityMetric>
+      <AvailabilityMetric
+        label="Waitlist"
+        detail={
+          availability.waitlistCount > 0
+            ? "New requests join the existing queue. The organizer promotes teams."
+            : null
+        }
+      >
+        {waitingLabel}
+      </AvailabilityMetric>
+    </div>
+  );
+}
+
+function AvailabilityMetric({
+  label,
+  detail,
+  children,
+}: {
+  label: string;
+  detail?: string | null;
+  children: React.ReactNode;
+}) {
+  return (
+    <div>
+      <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
+        {label}
+      </p>
+      <p className="mt-1 text-sm font-semibold">{children}</p>
+      {detail ? <p className="text-xs text-muted-foreground">{detail}</p> : null}
+    </div>
+  );
+}
+
 function PublicTournamentHeader({
   authProfile,
   returnHref,
@@ -95,11 +175,7 @@ function PublicTournamentHeader({
   );
 }
 
-function TournamentIdentity({
-  archived,
-  showStatus,
-  tournament,
-}: {
+function TournamentIdentity({ archived, showStatus, tournament }: {
   archived: boolean;
   showStatus: boolean;
   tournament: PublicTournamentProjection["tournament"];
@@ -188,6 +264,9 @@ function TournamentHero({
           ) : null}
         </div>
       </div>
+      <PublicRegistrationAvailability
+        availability={view.registrationAvailability}
+      />
     </section>
   );
 }
