@@ -43,7 +43,7 @@ import {
 import type { Metadata } from "next";
 import { getTournamentNameBySlug } from "@/lib/tournaments/metadata";
 import { pageMetadata, pageTitle } from "@/lib/metadata";
-import { registrationPresentationOpen } from "@/lib/tournaments/public-refresh-policy";
+import { registrationAvailabilityOpen } from "@/lib/tournaments/public-refresh-policy";
 import { loadApplicantWaitlistState } from "@/lib/tournaments/applicant-waitlist";
 import { waitingTeamIdsForTournament } from "@/lib/tournaments/registrations";
 import {
@@ -181,28 +181,19 @@ async function loadRegistrationFormState(
 }
 
 type ApplicantState = Awaited<ReturnType<typeof loadApplicantWaitlistState>>;
-
-function registrationAvailabilityFor(
-  tournament: VisibleTournament,
-  registrationState: ApplicantState
-) {
-  return {
-    capacity: tournament.registrationCapacity,
-    deadline: tournament.registrationDeadline?.toISOString() ?? null,
-    registeredCount: registrationState.registeredRows.length,
-    waitlistCount: registrationState.waitlistCount,
-  };
-}
+type ApplicantAvailability = NonNullable<
+  ApplicantState["registrationAvailability"]
+>;
 
 function registrationPresentationIsOpen(
   tournament: VisibleTournament,
-  deadline: string | null
+  availability: ApplicantAvailability
 ): boolean {
   return (
-    canRegisterTeams(tournament) &&
-    registrationPresentationOpen(
-      tournament.status,
-      deadline,
+    canRegisterTeams({ ...tournament, status: availability.status }) &&
+    registrationAvailabilityOpen(
+      availability.status,
+      availability,
       new Date().toISOString()
     )
   );
@@ -211,7 +202,7 @@ function registrationPresentationIsOpen(
 function closedRegistrationView(
   tournament: VisibleTournament,
   registrationState: ApplicantState,
-  availability: ReturnType<typeof registrationAvailabilityFor>
+  availability: ApplicantAvailability
 ) {
   return (
     <RegistrationClosedView
@@ -219,7 +210,7 @@ function closedRegistrationView(
       availability={availability}
       applicantRows={registrationState.applicantWaitlistRows}
       tournamentId={
-        tournament.status === "registration_open" ? tournament.id : undefined
+        availability.status === "registration_open" ? tournament.id : undefined
       }
     />
   );
@@ -239,13 +230,11 @@ export default async function RegisterPage({ params, searchParams }: Props) {
     tournamentId: tournament.id,
     userId: user.id,
   });
-  const registrationAvailability = registrationAvailabilityFor(
-    tournament,
-    registrationState
-  );
+  const registrationAvailability = registrationState.registrationAvailability;
+  if (!registrationAvailability) notFound();
   const presentationOpen = registrationPresentationIsOpen(
     tournament,
-    registrationAvailability.deadline
+    registrationAvailability
   );
 
   if (!presentationOpen) {

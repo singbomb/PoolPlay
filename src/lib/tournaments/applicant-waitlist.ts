@@ -15,6 +15,7 @@ import {
   teamMembers,
   teams,
   tournamentWaitlistEntries,
+  tournaments,
 } from "@/lib/db/schema";
 import { withdrawWaitlistEntryAtomically } from "./waitlist-operations";
 
@@ -22,7 +23,41 @@ export interface ApplicantWaitlistRow {
   teamId: string;
   teamName: string;
   university: string;
+  queueRank: number;
+}
+
+interface ApplicantWaitlistSourceRow
+  extends Omit<ApplicantWaitlistRow, "queueRank"> {
   queuePosition: number;
+}
+
+async function loadWaitingQueuePositions(
+  tx: ApplicantReadTransaction,
+  tournamentId: string
+) {
+  return tx
+    .select({ queuePosition: tournamentWaitlistEntries.queuePosition })
+    .from(tournamentWaitlistEntries)
+    .where(
+      and(
+        eq(tournamentWaitlistEntries.tournamentId, tournamentId),
+        eq(tournamentWaitlistEntries.status, "waiting")
+      )
+    )
+    .orderBy(asc(tournamentWaitlistEntries.queuePosition));
+}
+
+function withLocalQueueRanks(
+  rows: ApplicantWaitlistSourceRow[],
+  positions: Array<{ queuePosition: number }>
+): ApplicantWaitlistRow[] {
+  const rankByPosition = new Map(
+    positions.map((row, index) => [row.queuePosition, index + 1])
+  );
+  return rows.map(({ queuePosition, ...row }) => ({
+    ...row,
+    queueRank: rankByPosition.get(queuePosition) ?? 0,
+  }));
 }
 
 type ApplicantWaitlistDatabase = Pick<typeof db, "transaction">;
@@ -35,7 +70,7 @@ async function loadApplicantRows(
   tournamentId: string,
   userId: string
 ): Promise<ApplicantWaitlistRow[]> {
-  return tx
+  const rows: ApplicantWaitlistSourceRow[] = await tx
     .select({
       teamId: tournamentWaitlistEntries.teamId,
       teamName: teams.name,
@@ -59,6 +94,24 @@ async function loadApplicantRows(
       )
     )
     .orderBy(asc(tournamentWaitlistEntries.queuePosition));
+  const positions = await loadWaitingQueuePositions(tx, tournamentId);
+  return withLocalQueueRanks(rows, positions);
+}
+
+async function loadRegistrationSettings(
+  tx: ApplicantReadTransaction,
+  tournamentId: string
+) {
+  const [row] = await tx
+    .select({
+      status: tournaments.status,
+      registrationCapacity: tournaments.registrationCapacity,
+      registrationDeadline: tournaments.registrationDeadline,
+    })
+    .from(tournaments)
+    .where(eq(tournaments.id, tournamentId))
+    .limit(1);
+  return row ?? null;
 }
 
 export async function loadApplicantWaitlistState(
@@ -67,8 +120,9 @@ export async function loadApplicantWaitlistState(
 ) {
   return database.transaction(
     async (tx) => {
-      const [registeredRows, [waiting], applicantWaitlistRows] =
+      const [settings, registeredRows, [waiting], applicantWaitlistRows] =
         await Promise.all([
+          loadRegistrationSettings(tx, input.tournamentId),
           tx
             .select({ teamId: registrations.teamId })
             .from(registrations)
@@ -84,9 +138,18 @@ export async function loadApplicantWaitlistState(
             ),
           loadApplicantRows(tx, input.tournamentId, input.userId),
         ]);
+      const waitlistCount = waiting?.value ?? 0;
       return {
+        registrationAvailability: settings
+          ? {
+              status: settings.status,
+              capacity: settings.registrationCapacity,
+              deadline: settings.registrationDeadline?.toISOString() ?? null,
+              registeredCount: registeredRows.length,
+              waitlistCount,
+            }
+          : null,
         registeredRows,
-        waitlistCount: waiting?.value ?? 0,
         applicantWaitlistRows,
       };
     },

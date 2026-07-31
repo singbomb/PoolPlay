@@ -114,7 +114,7 @@ export function ApplicantWaitlistEntries({
           <div>
             <p className="text-sm font-medium">{row.teamName}</p>
             <p className="text-xs text-muted-foreground">
-              {row.university} · Queue position {row.queuePosition}
+              {row.university} · Queue position {row.queueRank}
             </p>
           </div>
           <form action={typeof withdrawAction === "string" ? withdrawAction : withdrawAction.bind(null, row.teamId)}>

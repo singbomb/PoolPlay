@@ -127,6 +127,30 @@ describe("publicTournamentLifecycle", () => {
   });
 });
 
+describe("registrationAvailabilityOpen", () => {
+  it("uses the public availability deadline contract at exact equality", async () => {
+    const loaded = await import("./public-refresh-policy");
+    const registrationAvailabilityOpen = (
+      loaded as unknown as {
+        registrationAvailabilityOpen?: (
+          status: string,
+          availability: { deadline: string | null },
+          now: string
+        ) => boolean;
+      }
+    ).registrationAvailabilityOpen;
+    assert.equal(typeof registrationAvailabilityOpen, "function");
+    assert.equal(
+      registrationAvailabilityOpen!(
+        "registration_open",
+        { deadline: "2027-03-01T17:00:00.000Z" },
+        "2027-03-01T17:00:00.000Z"
+      ),
+      false
+    );
+  });
+});
+
 describe("publicRefreshDelay", () => {
   it("staggers viewers within ten percent of the policy interval", () => {
     assert.equal(publicRefreshDelay(15_000, 0), 13_500);

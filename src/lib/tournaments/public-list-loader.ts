@@ -8,14 +8,16 @@
  * (at your option) any later version.
  */
 
-import { and, countDistinct, desc, eq, inArray, ne } from "drizzle-orm";
+import { and, asc, countDistinct, desc, eq, inArray, ne } from "drizzle-orm";
 import { db } from "@/lib/db";
 import {
   registrations,
+  schools,
   tournamentWaitlistEntries,
   tournaments,
 } from "@/lib/db/schema";
-import { enrichTournamentsWithHostSchools } from "./host-school";
+import type { TournamentHostSchool } from "./host-school";
+import { tournamentListColumns } from "./list-columns";
 import { buildPublicTournamentListProjection } from "./public-projection";
 
 const publicTournamentListColumns = {
@@ -32,17 +34,36 @@ const publicTournamentListColumns = {
   registrationDeadline: tournaments.registrationDeadline,
 };
 
-async function listPublicTournamentRows() {
-  return db
+type PublicTournamentListDatabase = Pick<typeof db, "transaction">;
+type PublicListTransaction = Parameters<
+  Parameters<PublicTournamentListDatabase["transaction"]>[0]
+>[0];
+
+async function listPublicTournamentRows(tx: PublicListTransaction) {
+  return tx
     .select({ id: tournaments.id, ...publicTournamentListColumns })
     .from(tournaments)
     .where(ne(tournaments.status, "draft"))
     .orderBy(desc(tournaments.date));
 }
 
-async function listPublicAvailability(tournamentIds: string[]) {
+async function listTournamentGridRows(tx: PublicListTransaction) {
+  return tx
+    .select({
+      ...tournamentListColumns,
+      registrationCapacity: tournaments.registrationCapacity,
+      registrationDeadline: tournaments.registrationDeadline,
+    })
+    .from(tournaments)
+    .orderBy(asc(tournaments.date));
+}
+
+async function listPublicAvailability(
+  tx: PublicListTransaction,
+  tournamentIds: string[]
+) {
   if (tournamentIds.length === 0) return [];
-  return db
+  return tx
     .select({
       tournamentId: tournaments.id,
       registeredCount: countDistinct(registrations.id),
@@ -66,31 +87,22 @@ async function listPublicAvailability(tournamentIds: string[]) {
 
 type PublicTournamentRows = Awaited<ReturnType<typeof listPublicTournamentRows>>;
 type PublicAvailabilityRows = Awaited<ReturnType<typeof listPublicAvailability>>;
-
-export interface PublicTournamentListDependencies {
-  listTournaments: () => Promise<PublicTournamentRows>;
-  listAvailability: (ids: string[]) => Promise<PublicAvailabilityRows>;
-  enrichHostSchools: typeof enrichTournamentsWithHostSchools;
+interface AvailabilitySourceRow {
+  id: string;
+  hostSchoolId: string | null;
+  registrationCapacity: number | null;
+  registrationDeadline: Date | null;
 }
 
-const productionDependencies: PublicTournamentListDependencies = {
-  listTournaments: listPublicTournamentRows,
-  listAvailability: listPublicAvailability,
-  enrichHostSchools: enrichTournamentsWithHostSchools,
-};
-
-export async function loadPublicTournamentList(
-  dependencies: PublicTournamentListDependencies = productionDependencies
+function withRegistrationAvailability<T extends AvailabilitySourceRow>(
+  rows: T[],
+  availabilityRows: PublicAvailabilityRows
 ) {
-  const rows = await dependencies.listTournaments();
-  const availabilityRows = await dependencies.listAvailability(
-    rows.map((row) => row.id)
-  );
-  const availabilityByTournament = new Map(
+  const byTournament = new Map(
     availabilityRows.map((row) => [row.tournamentId, row])
   );
-  const sourceRows = rows.map((row) => {
-    const aggregate = availabilityByTournament.get(row.id);
+  return rows.map((row) => {
+    const aggregate = byTournament.get(row.id);
     return {
       ...row,
       registrationAvailability: {
@@ -101,7 +113,103 @@ export async function loadPublicTournamentList(
       },
     };
   });
-  return buildPublicTournamentListProjection(
-    await dependencies.enrichHostSchools(sourceRows)
+}
+
+async function enrichPublicHostSchools<T extends { hostSchoolId: string | null }>(
+  tx: PublicListTransaction,
+  rows: T[]
+) {
+  const ids = [
+    ...new Set(rows.map((row) => row.hostSchoolId).filter(Boolean)),
+  ] as string[];
+  const hostRows = ids.length === 0
+    ? []
+    : await tx
+        .select({
+          id: schools.id,
+          name: schools.name,
+          slug: schools.slug,
+          verificationStatus: schools.verificationStatus,
+        })
+        .from(schools)
+        .where(inArray(schools.id, ids));
+  const byId = new Map<string, TournamentHostSchool>(
+    hostRows.map(({ id, ...school }) => [id, school])
   );
+  return rows.map((row) => ({
+    ...row,
+    hostSchool: row.hostSchoolId
+      ? (byId.get(row.hostSchoolId) ?? null)
+      : null,
+  }));
+}
+
+export interface PublicTournamentListDependencies {
+  database: PublicTournamentListDatabase;
+  listTournaments: (tx: PublicListTransaction) => Promise<PublicTournamentRows>;
+  listAvailability: (
+    tx: PublicListTransaction,
+    ids: string[]
+  ) => Promise<PublicAvailabilityRows>;
+  enrichHostSchools: (
+    tx: PublicListTransaction,
+    rows: ReturnType<typeof withRegistrationAvailability<PublicTournamentRows[number]>>
+  ) => Promise<
+    Array<
+      ReturnType<
+        typeof withRegistrationAvailability<PublicTournamentRows[number]>
+      >[number] & { hostSchool: TournamentHostSchool | null }
+    >
+  >;
+}
+
+const productionDependencies: PublicTournamentListDependencies = {
+  database: db,
+  listTournaments: listPublicTournamentRows,
+  listAvailability: listPublicAvailability,
+  enrichHostSchools: enrichPublicHostSchools,
+};
+
+async function loadPublicTournamentSnapshot(
+  tx: PublicListTransaction,
+  dependencies: PublicTournamentListDependencies
+) {
+  const rows = await dependencies.listTournaments(tx);
+  const availabilityRows = await dependencies.listAvailability(
+    tx,
+    rows.map((row) => row.id)
+  );
+  const sourceRows = withRegistrationAvailability(rows, availabilityRows);
+  const enrichedRows = await dependencies.enrichHostSchools(tx, sourceRows);
+  return buildPublicTournamentListProjection(enrichedRows);
+}
+
+async function loadTournamentGridSnapshot(tx: PublicListTransaction) {
+  const rows = await listTournamentGridRows(tx);
+  const availability = await listPublicAvailability(
+    tx,
+    rows.map((row) => row.id)
+  );
+  return enrichPublicHostSchools(
+    tx,
+    withRegistrationAvailability(rows, availability)
+  );
+}
+
+export async function loadPublicTournamentList(
+  dependencies: PublicTournamentListDependencies = productionDependencies
+) {
+  return dependencies.database.transaction(
+    (tx) => loadPublicTournamentSnapshot(tx, dependencies),
+    { isolationLevel: "repeatable read", accessMode: "read only" }
+  );
+}
+
+export async function loadTournamentGridList(
+  database: PublicTournamentListDatabase = db
+) {
+  return database.transaction(loadTournamentGridSnapshot, {
+    isolationLevel: "repeatable read",
+    accessMode: "read only",
+  });
 }

@@ -251,7 +251,7 @@ describe("public tournament UI", () => {
             teamId: string;
             teamName: string;
             university: string;
-            queuePosition: number;
+            queueRank: number;
           }>;
           withdrawAction: string;
         }>,
@@ -261,7 +261,7 @@ describe("public tournament UI", () => {
               teamId: "captain-team-id",
               teamName: "Captain Team",
               university: "Captain University",
-              queuePosition: 7,
+              queueRank: 2,
             },
           ],
           withdrawAction: "/withdraw-own-team",
@@ -271,7 +271,7 @@ describe("public tournament UI", () => {
 
     assert.match(html, /Captain Team/);
     assert.match(html, /Captain University/);
-    assert.match(html, /Queue position 7/);
+    assert.match(html, /Queue position 2/);
     assert.match(html, />Withdraw from waitlist</);
     assert.doesNotMatch(html, /Other Waiting Team|Other University/);
   });
@@ -377,7 +377,7 @@ describe("public tournament UI", () => {
             teamId: "captain-team-id",
             teamName: "Captain Team",
             university: "Captain University",
-            queuePosition: 7,
+            queueRank: 2,
           },
         ],
         withdrawAction: "/withdraw-own-team",
@@ -393,5 +393,112 @@ describe("public tournament UI", () => {
     assert.ok(loaded, "Missing production applicant waitlist boundary");
     assert.equal(typeof loaded.loadApplicantWaitlistState, "function");
     assert.equal(typeof loaded.withdrawApplicantWaitlistEntry, "function");
+  });
+
+  it("renders aggregate registration availability on tournament list rows", async () => {
+    const loaded = await import("@/components/tournament-grid");
+    const TournamentGrid = (
+      loaded as unknown as {
+        TournamentGrid: ComponentType<Record<string, unknown>>;
+      }
+    ).TournamentGrid;
+    const today = new Date().toISOString().slice(0, 10);
+    const html = renderToStaticMarkup(
+      createElement(TournamentGrid, {
+        tournaments: [
+          {
+            slug: "list-availability",
+            name: "List Availability",
+            description: null,
+            location: "Main Gym",
+            date: today,
+            status: "registration_open",
+            gender: "mens",
+            region: "west",
+            hostSchool: null,
+            registrationAvailability: {
+              capacity: 24,
+              deadline: "2027-03-01T17:00:00.000Z",
+              registeredCount: 20,
+              waitlistCount: 3,
+            },
+          },
+        ],
+      })
+    );
+
+    assert.match(html, /20 \/ 24 registered/);
+    assert.match(html, /3 waiting/);
+  });
+
+  it("uses dashboard availability deadlines in the Open list filter", async () => {
+    const loaded = await import("@/components/tournament-grid");
+    const filterTournamentList = (
+      loaded as unknown as {
+        filterTournamentList?: (
+          tournaments: Array<Record<string, unknown>>,
+          filters: Record<string, unknown>
+        ) => Array<{ slug: string }>;
+      }
+    ).filterTournamentList;
+    assert.equal(typeof filterTournamentList, "function");
+
+    const tournaments = [
+      {
+        id: "dashboard-still-open-id",
+        organizerId: "organizer-id",
+        hostSchoolId: null,
+        slug: "still-open",
+        name: "Still Open",
+        description: null,
+        location: "Main Gym",
+        date: "2027-03-02",
+        status: "registration_open",
+        gender: "mens",
+        region: "west",
+        registrationCapacity: 24,
+        registrationDeadline: new Date("2027-03-01T17:00:01.000Z"),
+        registrationAvailability: {
+          capacity: 24,
+          deadline: "2027-03-01T17:00:01.000Z",
+          registeredCount: 20,
+          waitlistCount: 0,
+        },
+      },
+      {
+        id: "dashboard-deadline-closed-id",
+        organizerId: "organizer-id",
+        hostSchoolId: null,
+        slug: "deadline-closed",
+        name: "Deadline Closed",
+        description: null,
+        location: "Main Gym",
+        date: "2027-03-02",
+        status: "registration_open",
+        gender: "mens",
+        region: "west",
+        registrationCapacity: 24,
+        registrationDeadline: new Date("2027-03-01T17:00:00.000Z"),
+        registrationAvailability: {
+          capacity: 24,
+          deadline: "2027-03-01T17:00:00.000Z",
+          registeredCount: 10,
+          waitlistCount: 0,
+        },
+      },
+    ];
+    const result = filterTournamentList!(tournaments, {
+      query: "",
+      genderFilter: new Set(),
+      regionFilter: new Set(),
+      hideArchived: false,
+      registrationOpenOnly: true,
+      today: "2027-03-01",
+      now: "2027-03-01T17:00:00.000Z",
+    });
+
+    assert.deepEqual(result.map((tournament) => tournament.slug), [
+      "still-open",
+    ]);
   });
 });

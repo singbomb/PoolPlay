@@ -390,10 +390,24 @@ describe("buildPublicTournamentListProjection", () => {
     assert.equal(typeof loadPublicTournamentList, "function");
 
     const availabilityBatches: string[][] = [];
+    const snapshot = { id: "repeatable-read-snapshot" };
+    const snapshotReaders: unknown[] = [];
+    const transactionOptions: unknown[] = [];
     const result = await (
       loadPublicTournamentList as (dependencies: unknown) => Promise<unknown>
     )({
-      listTournaments: async () => [
+      database: {
+        transaction: async (
+          work: (tx: unknown) => Promise<unknown>,
+          options: unknown
+        ) => {
+          transactionOptions.push(options);
+          return work(snapshot);
+        },
+      },
+      listTournaments: async (tx?: unknown) => {
+        snapshotReaders.push(tx);
+        return [
         {
           id: "tournament-private-id",
           slug: "lake-effect-classic",
@@ -422,8 +436,14 @@ describe("buildPublicTournamentListProjection", () => {
           registrationCapacity: null,
           registrationDeadline: null,
         },
-      ],
-      listAvailability: async (ids: string[]) => {
+      ];
+      },
+      listAvailability: async (
+        txOrIds: unknown,
+        snapshotIds?: string[]
+      ) => {
+        const ids = snapshotIds ?? (txOrIds as string[]);
+        snapshotReaders.push(snapshotIds ? txOrIds : undefined);
         availabilityBatches.push(ids);
         return [
           Object.assign(
@@ -440,10 +460,20 @@ describe("buildPublicTournamentListProjection", () => {
           ),
         ];
       },
-      enrichHostSchools: async (rows: Record<string, unknown>[]) =>
-        rows.map((row) => ({ ...row, hostSchool: null })),
+      enrichHostSchools: async (
+        txOrRows: unknown,
+        snapshotRows?: Record<string, unknown>[]
+      ) => {
+        const rows = snapshotRows ?? (txOrRows as Record<string, unknown>[]);
+        snapshotReaders.push(snapshotRows ? txOrRows : undefined);
+        return rows.map((row) => ({ ...row, hostSchool: null }));
+      },
     });
 
+    assert.deepEqual(transactionOptions, [
+      { isolationLevel: "repeatable read", accessMode: "read only" },
+    ]);
+    assert.deepEqual(snapshotReaders, [snapshot, snapshot, snapshot]);
     assert.deepEqual(availabilityBatches, [
       ["tournament-private-id", "second-tournament-private-id"],
     ]);
@@ -487,5 +517,94 @@ describe("buildPublicTournamentListProjection", () => {
       JSON.stringify(result),
       /private-id|Waiting Team|Waiting Team University|waiting-user/
     );
+  });
+
+  it("loads dashboard grid rows with the same aggregate availability snapshot", async () => {
+    const loaded = await import("./public-list-loader");
+    const loadTournamentGridList = (
+      loaded as unknown as {
+        loadTournamentGridList?: (database: unknown) => Promise<unknown>;
+      }
+    ).loadTournamentGridList;
+    assert.equal(typeof loadTournamentGridList, "function");
+    const transactionOptions: unknown[] = [];
+    const queryResult = (rows: unknown[]) => {
+      const query = new Proxy({}, {
+        get(_target, property) {
+          if (property === "then") {
+            return (resolve: (value: unknown[]) => void) => resolve(rows);
+          }
+          return () => query;
+        },
+      });
+      return query;
+    };
+    const snapshot = {
+      select(fields: Record<string, unknown>) {
+        const keys = Object.keys(fields);
+        if (keys.includes("organizerId")) {
+          return queryResult([{
+            id: "dashboard-private-id",
+            organizerId: "organizer-private-id",
+            hostSchoolId: null,
+            slug: "dashboard-event",
+            name: "Dashboard Event",
+            description: null,
+            location: "Main Gym",
+            date: "2027-03-02",
+            status: "registration_open",
+            gender: "mens",
+            region: "west",
+            registrationCapacity: 24,
+            registrationDeadline: new Date("2027-03-01T17:00:00.000Z"),
+          }]);
+        }
+        if (keys.includes("registeredCount")) {
+          return queryResult([{
+            tournamentId: "dashboard-private-id",
+            registeredCount: 20,
+            waitlistCount: 3,
+          }]);
+        }
+        return queryResult([]);
+      },
+    };
+    const database = {
+      async transaction(
+        work: (tx: typeof snapshot) => Promise<unknown>,
+        options: unknown
+      ) {
+        transactionOptions.push(options);
+        return work(snapshot);
+      },
+    };
+
+    const result = await loadTournamentGridList!(database);
+
+    assert.deepEqual(transactionOptions, [
+      { isolationLevel: "repeatable read", accessMode: "read only" },
+    ]);
+    assert.deepEqual(result, [{
+      id: "dashboard-private-id",
+      organizerId: "organizer-private-id",
+      hostSchoolId: null,
+      slug: "dashboard-event",
+      name: "Dashboard Event",
+      description: null,
+      location: "Main Gym",
+      date: "2027-03-02",
+      status: "registration_open",
+      gender: "mens",
+      region: "west",
+      registrationCapacity: 24,
+      registrationDeadline: new Date("2027-03-01T17:00:00.000Z"),
+      registrationAvailability: {
+        capacity: 24,
+        deadline: "2027-03-01T17:00:00.000Z",
+        registeredCount: 20,
+        waitlistCount: 3,
+      },
+      hostSchool: null,
+    }]);
   });
 });

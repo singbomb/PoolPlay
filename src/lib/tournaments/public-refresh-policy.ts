@@ -9,6 +9,7 @@
  */
 
 import { isTournamentArchived } from "@/lib/tournament-status";
+import type { PublicRegistrationAvailability } from "./public-projection";
 
 export interface PublicTournamentRefreshPolicy {
   intervalMs: number | null;
@@ -86,6 +87,18 @@ export function registrationPresentationOpen(
     Number.isFinite(deadlineMs) &&
     Number.isFinite(nowMs) &&
     nowMs < deadlineMs
+  );
+}
+
+export function registrationAvailabilityOpen(
+  status: string,
+  availability: Pick<PublicRegistrationAvailability, "deadline"> | null | undefined,
+  now: string
+): boolean {
+  return registrationPresentationOpen(
+    status,
+    availability?.deadline ?? null,
+    now
   );
 }
 
