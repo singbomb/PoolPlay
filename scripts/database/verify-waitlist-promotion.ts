@@ -23,7 +23,7 @@ const promotionOperationIds = [
   "f0000000-0000-4000-8000-000000000061",
 ] as const;
 const scopedReplayOperationId = "f0000000-0000-4000-8000-000000000062";
-
+const eligibilityOperationId = "f0000000-0000-4000-8000-000000000063";
 async function seedWaitlistActors(context: WaitlistContext): Promise<void> {
   const { sql, schoolId } = context;
   await sql`
@@ -43,7 +43,6 @@ async function seedWaitlistActors(context: WaitlistContext): Promise<void> {
     VALUES (${schoolId}, ${waitlistHostOfficerId}, 'officer')
   `;
 }
-
 async function resetWaitlistState(context: WaitlistContext): Promise<void> {
   const { sql, tournamentId } = context;
   await sql`DELETE FROM public.tournaments WHERE id = ${waitlistReplayTournamentId}`;
@@ -51,16 +50,18 @@ async function resetWaitlistState(context: WaitlistContext): Promise<void> {
   await sql`DELETE FROM public.registration_status_events WHERE tournament_id = ${tournamentId}`;
   await sql`DELETE FROM public.registrations WHERE tournament_id = ${tournamentId}`;
   await sql`
-    UPDATE public.teams SET gender = 'mens'
+    UPDATE public.teams SET gender = 'mens', school_id = ${context.schoolId},
+      verification_status = 'verified'
     WHERE id IN (${placementTeamIds[0]}, ${placementTeamIds[1]}, ${placementTeamIds[2]})
   `;
+  await sql`UPDATE public.schools SET verification_status = 'verified'
+    WHERE id = ${context.schoolId}`;
   await sql`
     UPDATE public.tournaments SET status = 'registration_open',
       registration_capacity = 1, registration_deadline = NULL
     WHERE id = ${tournamentId}
   `;
 }
-
 async function seedWaitlist(
   context: WaitlistContext,
   teamIds: readonly string[],
@@ -355,6 +356,27 @@ async function verifyPromotionRace(context: WaitlistContext): Promise<void> {
   });
 }
 
+async function verifySequentialSchoolDetachment(
+  context: WaitlistContext
+): Promise<void> {
+  const { promoteNextWaitlistedTeamAtomically } = await import(
+    "../../src/lib/tournaments/waitlist-operations"
+  );
+  await resetWaitlistState(context);
+  await seedWaitlist(context, [placementTeamIds[1]]);
+  await context.sql`UPDATE public.teams
+    SET verification_status = 'pending', school_id = NULL
+    WHERE id = ${placementTeamIds[1]}`;
+  await assert.rejects(() => promoteNextWaitlistedTeamAtomically(
+    { tournamentId: context.tournamentId, actorUserId: context.actorId,
+      operationId: eligibilityOperationId }, context.database
+  ));
+  assert.deepEqual(await effectCounts(context), {
+    registrations: 0, payments: 0, promotionEvents: 0,
+    promoted: 0, waiting: 1,
+  });
+}
+
 async function verifyPromotionPricing(context: WaitlistContext): Promise<void> {
   const { promoteNextWaitlistedTeamAtomically } = await import(
     "../../src/lib/tournaments/waitlist-operations"
@@ -469,6 +491,7 @@ export async function verifyWaitlistPromotion(
   await verifyPromotionAndReplay(context);
   await verifyWaitlistResolution(context);
   await verifyPromotionRace(context);
+  if (context.database) await verifySequentialSchoolDetachment(context);
   await resetWaitlistState(context);
   assert.deepEqual(await effectCounts(context), {
     registrations: 0, payments: 0, promotionEvents: 0,

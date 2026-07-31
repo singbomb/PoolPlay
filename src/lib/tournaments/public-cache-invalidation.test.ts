@@ -73,6 +73,7 @@ const actionManifest: Record<string, string[]> = {
     "updateMatchSchedule",
   ],
   "src/app/(dashboard)/tournaments/[slug]/register/actions.ts": [
+    "registerTeams",
     "withdrawRegistration",
   ],
   "src/app/(dashboard)/admin/actions.ts": [
@@ -134,6 +135,7 @@ const idBasedInvalidationManifest: Record<string, string[]> = {
     "updateMatchSchedule",
   ],
   "src/app/(dashboard)/tournaments/[slug]/register/actions.ts": [
+    "registerTeams",
     "withdrawRegistration",
   ],
   "src/app/(dashboard)/admin/actions.ts": [
@@ -155,7 +157,7 @@ const idBasedInvalidationManifest: Record<string, string[]> = {
 
 function functionBody(source: string, functionName: string): string {
   const signature = new RegExp(
-    `(?:export\\s+)?async\\s+function\\s+${functionName}\\s*\\(`
+    `(?:export\\s+)?async\\s+function\\s+${functionName}(?:<[^>]+>)?\\s*\\(`
   );
   const match = signature.exec(source);
   assert.ok(match, `Missing action ${functionName}`);
@@ -329,6 +331,127 @@ describe("public tournament cache invalidation policy", () => {
       }
     });
   }
+
+  for (const [file, actionName, successBoundary] of [
+    [
+      "src/app/(dashboard)/tournaments/[slug]/register/actions.ts",
+      "registerTeams",
+      "registerTeamsAtomically",
+    ],
+    [
+      "src/app/(dashboard)/tournaments/[slug]/register/actions.ts",
+      "withdrawRegistration",
+      "withdrawRegistrationAtomically",
+    ],
+    [
+      "src/app/(dashboard)/tournaments/actions.ts",
+      "bulkRemoveRegistrations",
+      "removeRegistrationsAtomically",
+    ],
+    [
+      "src/app/(dashboard)/teams/actions.ts",
+      "deleteTeam",
+      "deleteTeamWithTournamentLocks",
+    ],
+    [
+      "src/app/(dashboard)/admin/actions.ts",
+      "adminDeleteTeam",
+      "deleteTeamWithTournamentLocks",
+    ],
+  ] as const) {
+    it(`${actionName} expires listing counts only after commit`, () => {
+      const source = readFileSync(path.join(process.cwd(), file), "utf8");
+      const body = functionBody(source, actionName);
+      const success = body.indexOf(successBoundary);
+      const invalidation = body.indexOf(
+        "await invalidatePublicTournamentCachesByIds"
+      );
+      assert.notEqual(success, -1);
+      assert.ok(success < invalidation);
+      assert.match(body.slice(invalidation), /listing:\s*true/);
+      const catchIndex = body.indexOf("catch");
+      if (successBoundary === "deleteTeamWithTournamentLocks") {
+        assert.match(body.slice(success, invalidation), /afterCommit/);
+      } else if (catchIndex !== -1) {
+        assert.ok(catchIndex < invalidation);
+      }
+    });
+  }
+
+  it("team parent discovery includes registration and waiting rows", () => {
+    const source = readFileSync(
+      path.join(
+        process.cwd(),
+        "src/lib/tournaments/public-cache-invalidation.ts"
+      ),
+      "utf8"
+    );
+    const body = functionBody(source, "publicTournamentIdsForTeam");
+    assert.match(body, /registrations/);
+    assert.match(body, /tournamentWaitlistEntries/);
+    assert.match(body, /poolTeams/);
+    assert.match(body, /matches/);
+  });
+
+  it("both organizer pickers exclude every waiting team", () => {
+    for (const file of [
+      "src/app/(dashboard)/tournaments/[slug]/register/page.tsx",
+      "src/app/(dashboard)/tournaments/[slug]/register/actions.ts",
+    ]) {
+      const source = readFileSync(path.join(process.cwd(), file), "utf8");
+      assert.match(source, /waitingTeamIdsForTournament/);
+    }
+  });
+});
+
+describe("school deletion lock order", () => {
+  it("both school deletion actions use the shared lock service", () => {
+    for (const [file, actionName] of [
+      ["src/app/(dashboard)/schools/actions.ts", "deleteSchool"],
+      ["src/app/(dashboard)/admin/actions.ts", "adminDeleteSchool"],
+    ] as const) {
+      const source = readFileSync(path.join(process.cwd(), file), "utf8");
+      assert.match(
+        functionBody(source, actionName),
+        /deleteSchoolWithEligibilityLocks/
+      );
+    }
+  });
+
+  it("the shared service locks sorted teams before the school", () => {
+    const source = readFileSync(
+      path.join(
+        process.cwd(),
+        "src/lib/schools/school-deletion.ts"
+      ),
+      "utf8"
+    );
+    const body = functionBody(source, "attemptSchoolDeletion");
+    const parentLock = body.indexOf("store.lockParents");
+    const teamLock = body.indexOf("store.lockTeams");
+    const schoolLock = body.indexOf("store.lockSchool");
+    assert.ok(parentLock < teamLock);
+    assert.ok(teamLock < schoolLock);
+    assert.match(body, /currentParentIds/);
+    const verifier = readFileSync(
+      path.join(
+        process.cwd(),
+        "scripts/database/verify-registration-roster-concurrency.ts"
+      ),
+      "utf8"
+    );
+    assert.match(verifier, /verifySchoolDeletionWaitsBehindPlacement/);
+  });
+
+  it("listing invalidation does not require affected tournament IDs", () => {
+    const source = readFileSync(
+      path.join(process.cwd(), "src/lib/tournaments/public-cache-invalidation.ts"),
+      "utf8"
+    );
+    const body = functionBody(source, "invalidatePublicTournamentCachesByIds");
+    assert.match(body, /options\?\.listing/);
+    assert.match(body, /invalidatePublicTournamentCaches\(\[\], options\)/);
+  });
 });
 
 describe("registration availability validation", () => {

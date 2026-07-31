@@ -21,7 +21,6 @@ import {
   registrationStatusEvents,
   registrations,
   schoolMembers,
-  schools,
   teamMembers,
   teams,
   tournamentWaitlistEntries,
@@ -49,6 +48,10 @@ import {
   allocateRegistrationCapacity,
   registrationDeadlinePassed,
 } from "@/lib/tournaments/waitlist-policy";
+import {
+  lockRegistrationEligibilityRows,
+  type LockedRegistrationTeam,
+} from "@/lib/tournaments/registration-eligibility-locks";
 
 type DbClient = PaymentDbClient;
 type RegistrationDatabase = Pick<typeof db, "transaction">;
@@ -109,15 +112,7 @@ type RegistrationActor = {
   role: string;
 };
 
-type RegistrationTeamRow = {
-  id: string;
-  gender: (typeof teams.$inferSelect)["gender"];
-  schoolId: string | null;
-  schoolVerificationStatus:
-    | (typeof schools.$inferSelect)["verificationStatus"]
-    | null;
-  teamVerificationStatus: (typeof teams.$inferSelect)["verificationStatus"];
-};
+type RegistrationTeamRow = LockedRegistrationTeam;
 
 function registrationSelectionMatches(
   rows: Array<{ teamId: string }>,
@@ -251,18 +246,23 @@ async function loadRegistrationTeams(
   client: DbClient,
   teamIds: string[]
 ): Promise<Map<string, RegistrationTeamRow>> {
-  const teamRows = await client
-    .select({
-      id: teams.id,
-      gender: teams.gender,
-      schoolId: teams.schoolId,
-      schoolVerificationStatus: schools.verificationStatus,
-      teamVerificationStatus: teams.verificationStatus,
-    })
-    .from(teams)
-    .leftJoin(schools, eq(teams.schoolId, schools.id))
-    .where(inArray(teams.id, teamIds));
-  return new Map(teamRows.map((team) => [team.id, team]));
+  return lockRegistrationEligibilityRows(client, teamIds);
+}
+
+export async function waitingTeamIdsForTournament(
+  tournamentId: string,
+  client: DbClient = db
+): Promise<string[]> {
+  const rows = await client
+    .select({ teamId: tournamentWaitlistEntries.teamId })
+    .from(tournamentWaitlistEntries)
+    .where(
+      and(
+        eq(tournamentWaitlistEntries.tournamentId, tournamentId),
+        eq(tournamentWaitlistEntries.status, "waiting")
+      )
+    );
+  return rows.map((row) => row.teamId);
 }
 
 async function loadCaptainTeamIds(

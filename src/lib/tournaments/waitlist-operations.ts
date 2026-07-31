@@ -13,9 +13,7 @@ import { db } from "@/lib/db";
 import {
   registrationStatusEvents,
   registrations,
-  schools,
   teamMembers,
-  teams,
   tournamentWaitlistEntries,
   tournaments,
 } from "@/lib/db/schema";
@@ -40,6 +38,7 @@ import {
   selectOldestEligibleWaitlistEntry,
   type EligibleWaitlistEntry,
 } from "@/lib/tournaments/waitlist-selection";
+import { lockRegistrationEligibilityRows } from "@/lib/tournaments/registration-eligibility-locks";
 
 type PromotionResult = {
   waitlistEntryId: string;
@@ -60,6 +59,23 @@ type PromotionCandidate = EligibleWaitlistEntry & {
   teamId: string;
   schoolId: string | null;
 };
+
+async function registeredCandidateTeamIds(
+  client: PaymentTransitionTransaction,
+  tournamentId: string,
+  teamIds: string[]
+): Promise<Set<string>> {
+  const rows = await client
+    .select({ teamId: registrations.teamId })
+    .from(registrations)
+    .where(
+      and(
+        eq(registrations.tournamentId, tournamentId),
+        inArray(registrations.teamId, teamIds)
+      )
+    );
+  return new Set(rows.map((row) => row.teamId));
+}
 
 const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -133,14 +149,8 @@ async function loadPromotionCandidates(
       id: tournamentWaitlistEntries.id,
       teamId: tournamentWaitlistEntries.teamId,
       queuePosition: tournamentWaitlistEntries.queuePosition,
-      gender: teams.gender,
-      schoolId: teams.schoolId,
-      schoolStatus: schools.verificationStatus,
-      teamStatus: teams.verificationStatus,
     })
     .from(tournamentWaitlistEntries)
-    .innerJoin(teams, eq(tournamentWaitlistEntries.teamId, teams.id))
-    .leftJoin(schools, eq(teams.schoolId, schools.id))
     .where(
       and(
         eq(tournamentWaitlistEntries.tournamentId, tournament.id),
@@ -149,30 +159,33 @@ async function loadPromotionCandidates(
     )
     .orderBy(asc(tournamentWaitlistEntries.queuePosition));
   if (rows.length === 0) return [];
-  const registered = await client
-    .select({ teamId: registrations.teamId })
-    .from(registrations)
-    .where(
-      and(
-        eq(registrations.tournamentId, tournament.id),
-        inArray(registrations.teamId, rows.map((row) => row.teamId))
-      )
-    );
-  const registeredIds = new Set(registered.map((row) => row.teamId));
-  return rows.map((row) => ({
-    id: row.id,
-    teamId: row.teamId,
-    queuePosition: row.queuePosition,
-    schoolId: row.schoolId,
-    eligible:
-      !registeredIds.has(row.teamId) &&
-      teamRegistrationBlockReason(
-        row.schoolId,
-        row.schoolStatus,
-        row.teamStatus
-      ) == null &&
-      teamMatchesTournamentGender(row.gender, tournament.gender),
-  }));
+  const lockedTeams = await lockRegistrationEligibilityRows(
+    client,
+    rows.map((row) => row.teamId)
+  );
+  const registeredIds = await registeredCandidateTeamIds(
+    client,
+    tournament.id,
+    rows.map((row) => row.teamId)
+  );
+  return rows.map((row) => {
+    const team = lockedTeams.get(row.teamId);
+    return {
+      id: row.id,
+      teamId: row.teamId,
+      queuePosition: row.queuePosition,
+      schoolId: team?.schoolId ?? null,
+      eligible:
+        team != null &&
+        !registeredIds.has(row.teamId) &&
+        teamRegistrationBlockReason(
+          team.schoolId,
+          team.schoolVerificationStatus,
+          team.teamVerificationStatus
+        ) == null &&
+        teamMatchesTournamentGender(team.gender, tournament.gender),
+    };
+  });
 }
 
 async function assertOpenCapacity(

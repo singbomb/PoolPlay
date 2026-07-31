@@ -39,6 +39,7 @@ import {
 import {
   MAX_TEAM_REGISTRATION_BATCH_SIZE,
   registerTeamsAtomically,
+  waitingTeamIdsForTournament,
 } from "@/lib/tournaments/registrations";
 import { withdrawRegistrationAtomically } from "@/lib/tournaments/registration-roster-mutations";
 import {
@@ -50,25 +51,19 @@ import { invalidatePublicTournamentCachesByIds } from "@/lib/tournaments/public-
 const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
-export async function registerTeams(
+function validateRegisterTeamIds(
   tournamentId: string,
   teamIds: string[],
   operationId: string
-) {
-  const user = await requireUser();
+): { teamIds: string[] } | { error: string } {
   const uniqueIds = [...new Set(teamIds.filter(Boolean))];
-
-  if (uniqueIds.length === 0) {
-    return { error: "Select at least one team" };
-  }
-
+  if (uniqueIds.length === 0) return { error: "Select at least one team" };
   if (!UUID_RE.test(tournamentId)) {
     return { error: "Tournament ID is invalid." };
   }
   if (uniqueIds.length > MAX_TEAM_REGISTRATION_BATCH_SIZE) {
-    return {
-      error: `Select no more than ${MAX_TEAM_REGISTRATION_BATCH_SIZE} teams at once.`,
-    };
+    return { error:
+      `Select no more than ${MAX_TEAM_REGISTRATION_BATCH_SIZE} teams at once.` };
   }
   if (uniqueIds.some((teamId) => !UUID_RE.test(teamId))) {
     return { error: "One or more team IDs are invalid." };
@@ -76,12 +71,23 @@ export async function registerTeams(
   if (!UUID_RE.test(operationId)) {
     return { error: "Could not start registration. Try again." };
   }
+  return { teamIds: uniqueIds };
+}
+
+export async function registerTeams(
+  tournamentId: string,
+  teamIds: string[],
+  operationId: string
+) {
+  const user = await requireUser();
+  const selection = validateRegisterTeamIds(tournamentId, teamIds, operationId);
+  if ("error" in selection) return { error: selection.error };
 
   let result: Awaited<ReturnType<typeof registerTeamsAtomically>>;
   try {
     result = await registerTeamsAtomically({
       tournamentId,
-      teamIds: uniqueIds,
+      teamIds: selection.teamIds,
       actor: user,
       operationId,
     });
@@ -98,6 +104,9 @@ export async function registerTeams(
 
   revalidatePath("/tournaments/[slug]", "page");
   revalidatePath("/tournaments/[slug]/register", "page");
+  await invalidatePublicTournamentCachesByIds([tournamentId], {
+    listing: true,
+  });
   return {
     success: true as const,
     acceptedCount: result.acceptedCount,
@@ -144,7 +153,9 @@ export async function withdrawRegistration(
     return { error: "Could not withdraw this registration. Try again." };
   }
 
-  await invalidatePublicTournamentCachesByIds([tournamentId]);
+  await invalidatePublicTournamentCachesByIds([tournamentId], {
+    listing: true,
+  });
   revalidatePath("/tournaments/[slug]", "page");
   revalidatePath("/tournaments/[slug]/register", "page");
   revalidatePath("/tournaments/[slug]/brackets", "page");
@@ -158,6 +169,49 @@ export type AddableTeamResult = {
   schoolId: string | null;
   schoolName: string | null;
 };
+
+async function loadAddableTeamRows(
+  tournamentId: string,
+  schoolId: string,
+  gender: (typeof tournaments.$inferSelect)["gender"]
+): Promise<AddableTeamResult[]> {
+  const [existingRegs, waitingTeamIds] = await Promise.all([
+    db.select({ teamId: registrations.teamId }).from(registrations)
+      .where(eq(registrations.tournamentId, tournamentId)),
+    waitingTeamIdsForTournament(tournamentId),
+  ]);
+  const unavailableIds = [...new Set([
+    ...existingRegs.map((row) => row.teamId),
+    ...waitingTeamIds,
+  ])];
+  return db
+    .select({
+      id: teams.id, name: teams.name, university: teams.university,
+      schoolId: teams.schoolId, schoolName: schools.name,
+    })
+    .from(teams)
+    .innerJoin(schools, eq(teams.schoolId, schools.id))
+    .where(and(
+      eq(teams.schoolId, schoolId),
+      eq(teams.gender, gender),
+      unavailableIds.length > 0
+        ? notInArray(teams.id, unavailableIds)
+        : undefined
+    ))
+    .orderBy(asc(teams.name));
+}
+
+async function pickerSchoolError(schoolId: string): Promise<string | null> {
+  const [school] = await db
+    .select({ verificationStatus: schools.verificationStatus })
+    .from(schools)
+    .where(eq(schools.id, schoolId))
+    .limit(1);
+  if (!school) return "School not found";
+  return isSchoolVerifiedForTournament(school.verificationStatus)
+    ? null
+    : SCHOOL_NOT_VERIFIED_FOR_TOURNAMENT_ERROR;
+}
 
 /** Host-only: eligible teams for one school (matching gender, not yet registered). */
 export async function getAddableTeamsForSchool(
@@ -191,50 +245,14 @@ export async function getAddableTeamsForSchool(
     return { error: "Registration is not open for this tournament" };
   }
 
-  const [school] = await db
-    .select({
-      id: schools.id,
-      verificationStatus: schools.verificationStatus,
-    })
-    .from(schools)
-    .where(eq(schools.id, schoolId))
-    .limit(1);
+  const schoolError = await pickerSchoolError(schoolId);
+  if (schoolError) return { error: schoolError };
 
-  if (!school) {
-    return { error: "School not found" };
-  }
-
-  if (!isSchoolVerifiedForTournament(school.verificationStatus)) {
-    return { error: SCHOOL_NOT_VERIFIED_FOR_TOURNAMENT_ERROR };
-  }
-
-  const existingRegs = await db
-    .select({ teamId: registrations.teamId })
-    .from(registrations)
-    .where(eq(registrations.tournamentId, tournamentId));
-
-  const registeredIds = existingRegs.map((r) => r.teamId);
-
-  const rows = await db
-    .select({
-      id: teams.id,
-      name: teams.name,
-      university: teams.university,
-      schoolId: teams.schoolId,
-      schoolName: schools.name,
-    })
-    .from(teams)
-    .innerJoin(schools, eq(teams.schoolId, schools.id))
-    .where(
-      and(
-        eq(teams.schoolId, schoolId),
-        eq(teams.gender, tournament.gender),
-        registeredIds.length > 0
-          ? notInArray(teams.id, registeredIds)
-          : undefined
-      )
-    )
-    .orderBy(asc(teams.name));
-
-  return { teams: rows };
+  return {
+    teams: await loadAddableTeamRows(
+      tournamentId,
+      schoolId,
+      tournament.gender
+    ),
+  };
 }

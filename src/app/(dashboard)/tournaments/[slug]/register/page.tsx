@@ -45,6 +45,7 @@ import { getTournamentNameBySlug } from "@/lib/tournaments/metadata";
 import { pageMetadata, pageTitle } from "@/lib/metadata";
 import { registrationPresentationOpen } from "@/lib/tournaments/public-refresh-policy";
 import { loadApplicantWaitlistState } from "@/lib/tournaments/applicant-waitlist";
+import { waitingTeamIdsForTournament } from "@/lib/tournaments/registrations";
 import {
   RegistrationClosedView,
   RegistrationOpenView,
@@ -144,7 +145,10 @@ async function loadRegistrationFormState(
   registrationState: Awaited<ReturnType<typeof loadApplicantWaitlistState>>
 ) {
   const isHost = await resolveIsTournamentOrganizer(tournament, user);
-  const options = await loadHostOptions(tournament, isHost);
+  const [options, waitingTeamIds] = await Promise.all([
+    loadHostOptions(tournament, isHost),
+    waitingTeamIdsForTournament(tournament.id),
+  ]);
   const candidateTeams = await loadCandidateTeams(
     tournament,
     user.id,
@@ -153,7 +157,7 @@ async function loadRegistrationFormState(
   );
   const unavailableTeamIds = new Set([
     ...registrationState.registeredRows.map((row) => row.teamId),
-    ...registrationState.applicantWaitlistRows.map((row) => row.teamId),
+    ...waitingTeamIds,
   ]);
   const teams = candidateTeams.filter(
     (team) => !unavailableTeamIds.has(team.id)

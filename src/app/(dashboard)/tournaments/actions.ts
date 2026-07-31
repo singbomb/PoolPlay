@@ -34,7 +34,7 @@ import {
   brackets,
 } from "@/lib/db/schema";
 import { eq, and, ne, inArray, or, count } from "drizzle-orm";
-import { requireUser, isAdmin } from "@/lib/auth";
+import { requireUser } from "@/lib/auth";
 import {
   createTournamentSchema,
   createDivisionSchema,
@@ -42,8 +42,7 @@ import {
   updateMatchFormatSchema,
 } from "@/lib/validators";
 import { flagBlockedContent } from "@/lib/admin/content-flags";
-import { getHostingSchoolForUser } from "@/lib/schools/hosting";
-import { registerHostSchoolTeamsOnCreate } from "@/lib/tournaments/registrations";
+import { createTournamentWithHostLocks } from "@/lib/tournaments/tournament-creation";
 import { slugify, uniqueSlug } from "@/lib/utils/slug";
 import { isTournamentArchived } from "@/lib/tournament-status";
 import {
@@ -51,8 +50,6 @@ import {
   canEditRegistrations,
   canEditTournamentSetup,
   resolveIsTournamentOrganizer,
-  tournamentCreatorPromotableRoles,
-  tournamentCreatorRoleUpdate,
   tournamentPreparationLockedReason,
 } from "@/lib/tournaments/permissions";
 import {
@@ -163,17 +160,6 @@ export async function createTournament(formData: FormData) {
   ]);
   if (contentError) return { error: contentError };
 
-  const hostSchool = await getHostingSchoolForUser(
-    parsed.data.hostSchoolId,
-    user.id,
-    isAdmin(user)
-  );
-  if (!hostSchool) {
-    return {
-      error: "Select a school you represent as president or officer",
-    };
-  }
-
   const base = slugify(parsed.data.name, "tournament");
   const existingSlugs = await db
     .select({ slug: tournaments.slug })
@@ -183,45 +169,22 @@ export async function createTournament(formData: FormData) {
     existingSlugs.map((t) => t.slug)
   );
 
-  const tournament = await db.transaction(async (tx) => {
-    const [created] = await tx
-      .insert(tournaments)
-      .values({
-        organizerId: user.id,
-        hostSchoolId: hostSchool.id,
-        gender: hostSchool.gender,
-        region: hostSchool.region,
-        name: parsed.data.name,
-        slug,
-        description: parsed.data.description || null,
-        date: parsed.data.date,
-        location: parsed.data.location,
-        address: parsed.data.address || null,
-        playFormat: parsed.data.playFormat,
-        status: "draft",
-      })
-      .returning();
-
-    const roleUpdate = tournamentCreatorRoleUpdate(user.role);
-    if (roleUpdate) {
-      await tx
-        .update(users)
-        .set({ role: roleUpdate })
-        .where(
-          and(
-            eq(users.id, user.id),
-            inArray(users.role, [...tournamentCreatorPromotableRoles])
-          )
-        );
-    }
-    await registerHostSchoolTeamsOnCreate(
-      created.id,
-      hostSchool.id,
-      user.id,
-      tx as unknown as typeof db
-    );
-    return created;
-  });
+  let tournament: Awaited<ReturnType<typeof createTournamentWithHostLocks>>;
+  try {
+    tournament = await createTournamentWithHostLocks({
+      actorId: user.id,
+      hostSchoolId: parsed.data.hostSchoolId,
+      name: parsed.data.name,
+      slug,
+      description: parsed.data.description || null,
+      date: parsed.data.date,
+      location: parsed.data.location,
+      address: parsed.data.address || null,
+      playFormat: parsed.data.playFormat,
+    });
+  } catch (error) {
+    return { error: competitionOperationError(error) };
+  }
 
   redirect(`/tournaments/${tournament.slug}`);
 }
@@ -1502,7 +1465,9 @@ export async function bulkRemoveRegistrations(
     return { error: competitionOperationError(error) };
   }
 
-  await invalidatePublicTournamentCachesByIds([tournamentId]);
+  await invalidatePublicTournamentCachesByIds([tournamentId], {
+    listing: true,
+  });
   revalidatePath("/tournaments/[slug]", "page");
   revalidatePath("/tournaments/[slug]/register", "page");
   revalidatePath("/tournaments/[slug]/brackets", "page");
