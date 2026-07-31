@@ -109,9 +109,6 @@ const idBasedInvalidationManifest: Record<string, string[]> = {
     "setRegistrationDivision",
     "bulkAssignRegistrationsToDivision",
     "bulkRemoveRegistrations",
-    "updateTournamentRegistrationAvailability",
-    "promoteNextWaitlistedTeam",
-    "removeWaitlistedTeam",
   ],
   "src/app/(dashboard)/tournaments/[slug]/brackets/actions.ts": [
     "updatePoolSeeding",
@@ -200,7 +197,7 @@ describe("public tournament cache invalidation policy", () => {
       it(`${actionName} invalidates every affected public cache`, () => {
         assert.match(
           functionBody(source, actionName),
-          /invalidatePublicTournament/,
+          /invalidatePublicTournament|invalidateTournamentRegistrationAvailability/,
           `${file}#${actionName} must use the centralized invalidation helper`
         );
       });
@@ -277,6 +274,61 @@ describe("public tournament cache invalidation policy", () => {
     assert.match(body, /registrationCapacity/);
     assert.match(body, /registrationDeadline/);
   });
+
+  it("registration availability mutations share the exact cache policy", () => {
+    const source = readFileSync(
+      path.join(process.cwd(), "src/app/(dashboard)/tournaments/actions.ts"),
+      "utf8"
+    );
+    const body = functionBody(
+      source,
+      "invalidateTournamentRegistrationAvailability"
+    );
+    for (const pathName of [
+      "/tournaments",
+      "/explore",
+      "/dashboard",
+      "/tournaments/[slug]",
+      "/tournaments/[slug]/register",
+    ]) {
+      assert.ok(body.includes(pathName), `Missing invalidation for ${pathName}`);
+    }
+    assert.match(body, /await\s+invalidatePublicTournamentCachesByIds/);
+    assert.match(body, /listing:\s*true/);
+  });
+
+  for (const [actionName, successBoundary] of [
+    [
+      "updateTournamentRegistrationAvailability",
+      'if ("error" in result) return result',
+    ],
+    ["promoteNextWaitlistedTeam", "promoteNextWaitlistedTeamAtomically"],
+    ["removeWaitlistedTeam", "removeWaitlistEntryAtomically"],
+  ] as const) {
+    it(`${actionName} invalidates only after definite success`, () => {
+      const source = readFileSync(
+        path.join(process.cwd(), "src/app/(dashboard)/tournaments/actions.ts"),
+        "utf8"
+      );
+      const body = functionBody(source, actionName);
+      const invalidation = body.indexOf(
+        "await invalidateTournamentRegistrationAvailability"
+      );
+      assert.notEqual(invalidation, -1);
+      assert.ok(body.indexOf(successBoundary) < invalidation);
+      assert.equal(
+        body.match(/invalidateTournamentRegistrationAvailability/g)?.length,
+        1
+      );
+      const catchIndex = body.indexOf("catch");
+      if (catchIndex !== -1) {
+        assert.doesNotMatch(
+          body.slice(catchIndex),
+          /invalidateTournamentRegistrationAvailability/
+        );
+      }
+    });
+  }
 });
 
 describe("registration availability validation", () => {

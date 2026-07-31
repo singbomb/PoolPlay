@@ -124,3 +124,56 @@ The Docker-backed clean bootstrap and real PostgreSQL contention gate remain
 unexecuted in this environment. The UI and server-action wrapper have compiler,
 lint, source-contract, and full unit-suite coverage, but not a browser E2E run
 or an independently executed database action integration test in this task.
+
+## Fix Round 1
+
+Independent review identified duplicated invalidation blocks and an oversized
+registration panel that mixed queries, eligibility derivation, compliance
+loading, and rendering.
+
+Before refactoring, the focused cache contract was strengthened to require one
+shared availability invalidator, the exact five public/detail/dashboard paths,
+ID-based list/detail tag invalidation, one helper call per action, and that each
+call follows its definite-success boundary and is absent from catch/domain-error
+tails. The RED run produced four expected failures because the shared helper did
+not yet exist and none of the actions called it:
+
+```text
+tests 108
+pass 104
+fail 4
+```
+
+`invalidateTournamentRegistrationAvailability` now owns the complete policy.
+Settings calls it only after a successful transaction result; promotion and
+removal call it only after their Task 4 services return successfully. Unknown
+promotion/invalidation errors still throw so the client retains its operation
+UUID for replay.
+
+`TournamentRegistrationsPanel` is now a 50-line server orchestrator over focused
+registration, membership, division, and organizer-waitlist loaders; pure visible
+registration and waitlist-eligibility builders; a compliance loader; and small
+rendering components. The waitlist loader still returns before querying unless
+the caller has resolved organizer authority and is rendering the Pending panel.
+Its SQL still filters `waiting` rows and orders by `queue_position`; eligibility
+uses the unchanged registration, verification, and gender rules.
+
+Fix-round verification:
+
+- focused cache/validation/policy tests: 111 passed, 0 failed;
+- `npm run typecheck`: passed;
+- scoped six-file ESLint: passed;
+- `npm run lint:backend`: passed;
+- `npm test`: 316 tests across 66 suites passed, 0 failed;
+- shadow-repository `git diff --check`: passed;
+- registration panel: 337 lines, with all ten functions at most 50 lines;
+- shared invalidator: 13 lines; the three Task 5 actions remain at most 50
+  lines; and
+- `npm run db:verify` remains blocked before bootstrap because the Docker engine
+  is not running.
+
+The review's UUID/busy-guard observation remains a non-blocking executable-test
+gap. Adding coverage without exporting test-only client internals would require
+a broader React/server-action test harness and mocking boundary. This fix round
+keeps the working retry guard unchanged and avoids destabilizing the UI for a
+source-only or mock-only assertion.

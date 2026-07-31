@@ -118,6 +118,19 @@ function waitlistDomainError(error: unknown): string | null {
   return null;
 }
 
+async function invalidateTournamentRegistrationAvailability(
+  tournamentId: string
+): Promise<void> {
+  revalidatePath("/tournaments");
+  revalidatePath("/explore");
+  revalidatePath("/dashboard");
+  revalidatePath("/tournaments/[slug]", "page");
+  revalidatePath("/tournaments/[slug]/register", "page");
+  await invalidatePublicTournamentCachesByIds([tournamentId], {
+    listing: true,
+  });
+}
+
 export async function createTournament(formData: FormData) {
   const user = await requireUser();
   const requestedPlayFormat =
@@ -415,12 +428,7 @@ export async function updateTournamentRegistrationAvailability(
   });
   if ("error" in result) return result;
 
-  revalidatePath("/tournaments");
-  revalidatePath("/explore");
-  revalidatePath("/dashboard");
-  revalidatePath("/tournaments/[slug]", "page");
-  revalidatePath("/tournaments/[slug]/register", "page");
-  await invalidatePublicTournamentCachesByIds([tournamentId], { listing: true });
+  await invalidateTournamentRegistrationAvailability(tournamentId);
   return { success: true as const };
 }
 
@@ -435,14 +443,7 @@ export async function promoteNextWaitlistedTeam(
       actorUserId: user.id,
       operationId,
     });
-    revalidatePath("/tournaments");
-    revalidatePath("/explore");
-    revalidatePath("/dashboard");
-    revalidatePath("/tournaments/[slug]", "page");
-    revalidatePath("/tournaments/[slug]/register", "page");
-    await invalidatePublicTournamentCachesByIds([tournamentId], {
-      listing: true,
-    });
+    await invalidateTournamentRegistrationAvailability(tournamentId);
     return { success: true as const, teamId: result.teamId };
   } catch (error) {
     const message = waitlistDomainError(error);
@@ -463,14 +464,7 @@ export async function removeWaitlistedTeam(
       waitlistEntryId,
       actorUserId: user.id,
     });
-    revalidatePath("/tournaments");
-    revalidatePath("/explore");
-    revalidatePath("/dashboard");
-    revalidatePath("/tournaments/[slug]", "page");
-    revalidatePath("/tournaments/[slug]/register", "page");
-    await invalidatePublicTournamentCachesByIds([tournamentId], {
-      listing: true,
-    });
+    await invalidateTournamentRegistrationAvailability(tournamentId);
     return { success: true as const };
   } catch (error) {
     const message = waitlistDomainError(error);
