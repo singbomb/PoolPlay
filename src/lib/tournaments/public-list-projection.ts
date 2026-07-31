@@ -30,7 +30,7 @@ export interface PublicTournamentListSourceItem {
   status: string;
   gender: TeamGender;
   region: TeamRegion;
-  registrationAvailability?: PublicRegistrationAvailability;
+  registrationAvailability: PublicRegistrationAvailability;
   hostSchool: PublicHostSchool | null;
 }
 
@@ -43,7 +43,7 @@ export interface PublicTournamentListItem {
   status: string;
   gender: TeamGender;
   region: TeamRegion;
-  registrationAvailability?: PublicRegistrationAvailability;
+  registrationAvailability: PublicRegistrationAvailability;
   hostSchool: PublicHostSchool | null;
 }
 
@@ -84,13 +84,9 @@ export function buildPublicTournamentListProjection<
     status: row.status,
     gender: row.gender,
     region: row.region,
-    ...(row.registrationAvailability
-      ? {
-          registrationAvailability: publicRegistrationAvailability(
-            row.registrationAvailability
-          ),
-        }
-      : {}),
+    registrationAvailability: publicRegistrationAvailability(
+      row.registrationAvailability
+    ),
     hostSchool: publicHostSchool(row.hostSchool),
   }));
 }

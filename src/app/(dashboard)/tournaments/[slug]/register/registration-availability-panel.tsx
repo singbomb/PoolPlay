@@ -21,16 +21,12 @@ import {
 } from "@/lib/tournaments/competition-operation-rules";
 import { invalidatePublicTournamentCachesByIds } from "@/lib/tournaments/public-cache-invalidation";
 import type { PublicRegistrationAvailability as Availability } from "@/lib/tournaments/public-projection";
-import { withdrawWaitlistEntryAtomically } from "@/lib/tournaments/waitlist-operations";
+import {
+  withdrawApplicantWaitlistEntry,
+  type ApplicantWaitlistRow,
+} from "@/lib/tournaments/applicant-waitlist";
 import type { TeamGender, TeamRegion } from "@/types";
 import { RegisterForm } from "./register-form";
-
-export interface ApplicantWaitlistRow {
-  teamId: string;
-  teamName: string;
-  university: string;
-  queuePosition: number;
-}
 
 interface RegistrationTeam {
   id: string;
@@ -58,7 +54,7 @@ function registrationPageHref(slug: string): string {
   return `/tournaments/${encodeURIComponent(slug)}/register`;
 }
 
-async function withdrawApplicantWaitlistEntry(
+async function submitApplicantWaitlistWithdrawal(
   tournamentId: string,
   tournamentSlug: string,
   teamId: string
@@ -67,11 +63,16 @@ async function withdrawApplicantWaitlistEntry(
   const user = await requireUser();
   let errorMessage: string | null = null;
   try {
-    await withdrawWaitlistEntryAtomically({
-      tournamentId,
-      teamId,
-      actorUserId: user.id,
-    });
+    await withdrawApplicantWaitlistEntry(
+      { tournamentId, teamId, actorUserId: user.id },
+      async () => {
+        await invalidatePublicTournamentCachesByIds([tournamentId], {
+          listing: true,
+        });
+        revalidatePath(`/tournaments/${tournamentSlug}`);
+        revalidatePath(registrationPageHref(tournamentSlug));
+      }
+    );
   } catch (error) {
     if (
       error instanceof OperationConflictError ||
@@ -87,11 +88,6 @@ async function withdrawApplicantWaitlistEntry(
   if (errorMessage) {
     redirect(`${href}?withdrawError=${encodeURIComponent(errorMessage)}`);
   }
-  await invalidatePublicTournamentCachesByIds([tournamentId], {
-    listing: true,
-  });
-  revalidatePath(`/tournaments/${tournamentSlug}`);
-  revalidatePath(href);
   redirect(`${href}?withdrawn=1`);
 }
 
@@ -220,7 +216,7 @@ function RegistrationBody(props: RegistrationOpenViewProps) {
       <RegistrationFeedback {...props.feedback} />
       <ApplicantWaitlistEntries
         rows={props.applicantRows}
-        withdrawAction={withdrawApplicantWaitlistEntry.bind(null, tournament.id, tournament.slug)}
+        withdrawAction={submitApplicantWaitlistWithdrawal.bind(null, tournament.id, tournament.slug)}
       />
       {!props.isHost ? <PaymentInstructions value={props.paymentInstructions} /> : null}
       {props.showForm ? (
@@ -259,13 +255,30 @@ export function RegistrationOpenView(props: RegistrationOpenViewProps) {
   );
 }
 
+interface RegistrationClosedViewProps {
+  tournamentSlug: string;
+  availability: Availability;
+  applicantRows?: ApplicantWaitlistRow[];
+  withdrawAction?: string | ((teamId: string) => Promise<void>);
+  tournamentId?: string;
+}
+
 export function RegistrationClosedView({
   tournamentSlug,
   availability,
-}: {
-  tournamentSlug: string;
-  availability: Availability;
-}) {
+  applicantRows = [],
+  withdrawAction,
+  tournamentId,
+}: RegistrationClosedViewProps) {
+  const resolvedWithdrawAction =
+    withdrawAction ??
+    (tournamentId
+      ? submitApplicantWaitlistWithdrawal.bind(
+          null,
+          tournamentId,
+          tournamentSlug
+        )
+      : undefined);
   return (
     <div className="space-y-3">
       <BackLink href={`/tournaments/${tournamentSlug}`}>Back to tournament</BackLink>
@@ -281,6 +294,14 @@ export function RegistrationClosedView({
               Registration is not currently open for this tournament.
             </p>
             <div className="mt-5 text-left"><PublicRegistrationAvailability availability={availability} /></div>
+            {resolvedWithdrawAction ? (
+              <div className="mt-5 text-left">
+                <ApplicantWaitlistEntries
+                  rows={applicantRows}
+                  withdrawAction={resolvedWithdrawAction}
+                />
+              </div>
+            ) : null}
           </CardContent>
         </Card>
       </div>

@@ -377,4 +377,82 @@ describe("buildPublicTournamentListProjection", () => {
       /private-id|Waiting Team|Waiting Team University/
     );
   });
+
+  it("loads production explore availability in one identity-free batch", async () => {
+    const loaded = await import("@/app/explore/page");
+    const moduleExports = loaded as unknown as {
+      loadPublicTournamentList?: unknown;
+      default?: { loadPublicTournamentList?: unknown };
+    };
+    const loadPublicTournamentList =
+      moduleExports.loadPublicTournamentList ??
+      moduleExports.default?.loadPublicTournamentList;
+    assert.equal(typeof loadPublicTournamentList, "function");
+
+    const availabilityBatches: string[][] = [];
+    const result = await (
+      loadPublicTournamentList as (dependencies: unknown) => Promise<unknown>
+    )({
+      listTournaments: async () => [
+        {
+          id: "tournament-private-id",
+          slug: "lake-effect-classic",
+          name: "Lake Effect Classic",
+          description: null,
+          location: "Cleveland",
+          date: "2027-02-13",
+          status: "registration_open",
+          gender: "mens",
+          region: "central",
+          hostSchoolId: null,
+          registrationCapacity: 24,
+          registrationDeadline: new Date("2027-03-01T17:00:00.000Z"),
+        },
+      ],
+      listAvailability: async (ids: string[]) => {
+        availabilityBatches.push(ids);
+        return [
+          Object.assign(
+            {
+              tournamentId: "tournament-private-id",
+              registeredCount: 20,
+              waitlistCount: 3,
+            },
+            {
+              teamName: "Waiting Team",
+              university: "Waiting Team University",
+              requestedByUserId: "waiting-user-private-id",
+            }
+          ),
+        ];
+      },
+      enrichHostSchools: async (rows: Record<string, unknown>[]) =>
+        rows.map((row) => ({ ...row, hostSchool: null })),
+    });
+
+    assert.deepEqual(availabilityBatches, [["tournament-private-id"]]);
+    assert.deepEqual(result, [
+      {
+        slug: "lake-effect-classic",
+        name: "Lake Effect Classic",
+        description: null,
+        location: "Cleveland",
+        date: "2027-02-13",
+        status: "registration_open",
+        gender: "mens",
+        region: "central",
+        registrationAvailability: {
+          capacity: 24,
+          deadline: "2027-03-01T17:00:00.000Z",
+          registeredCount: 20,
+          waitlistCount: 3,
+        },
+        hostSchool: null,
+      },
+    ]);
+    assert.doesNotMatch(
+      JSON.stringify(result),
+      /private-id|Waiting Team|Waiting Team University|waiting-user/
+    );
+  });
 });

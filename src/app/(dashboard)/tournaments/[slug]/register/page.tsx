@@ -22,11 +22,9 @@ import { db } from "@/lib/db";
 import {
   teams,
   teamMembers,
-  registrations,
   schools,
-  tournamentWaitlistEntries,
 } from "@/lib/db/schema";
-import { eq, and, asc, count } from "drizzle-orm";
+import { eq, and, asc } from "drizzle-orm";
 import {
   isSchoolVerifiedForTournament,
   teamEligibleForTournamentRegistrationFilter,
@@ -45,10 +43,11 @@ import {
 import type { Metadata } from "next";
 import { getTournamentNameBySlug } from "@/lib/tournaments/metadata";
 import { pageMetadata, pageTitle } from "@/lib/metadata";
+import { registrationPresentationOpen } from "@/lib/tournaments/public-refresh-policy";
+import { loadApplicantWaitlistState } from "@/lib/tournaments/applicant-waitlist";
 import {
   RegistrationClosedView,
   RegistrationOpenView,
-  type ApplicantWaitlistRow,
 } from "./registration-availability-panel";
 
 export { ApplicantWaitlistEntries } from "./registration-availability-panel";
@@ -56,74 +55,6 @@ export { ApplicantWaitlistEntries } from "./registration-availability-panel";
 interface Props {
   params: Promise<{ slug: string }>;
   searchParams: Promise<{ withdrawn?: string; withdrawError?: string }>;
-}
-
-type RegistrationReadTransaction = Parameters<
-  Parameters<typeof db.transaction>[0]
->[0];
-
-async function loadApplicantWaitlistRows(
-  tx: RegistrationReadTransaction,
-  tournamentId: string,
-  userId: string
-): Promise<ApplicantWaitlistRow[]> {
-  return tx
-    .select({
-      teamId: tournamentWaitlistEntries.teamId,
-      teamName: teams.name,
-      university: teams.university,
-      queuePosition: tournamentWaitlistEntries.queuePosition,
-    })
-    .from(tournamentWaitlistEntries)
-    .innerJoin(teams, eq(tournamentWaitlistEntries.teamId, teams.id))
-    .innerJoin(
-      teamMembers,
-      and(
-        eq(teamMembers.teamId, tournamentWaitlistEntries.teamId),
-        eq(teamMembers.userId, userId),
-        eq(teamMembers.role, "captain")
-      )
-    )
-    .where(
-      and(
-        eq(tournamentWaitlistEntries.tournamentId, tournamentId),
-        eq(tournamentWaitlistEntries.status, "waiting")
-      )
-    )
-    .orderBy(asc(tournamentWaitlistEntries.queuePosition));
-}
-
-async function loadRegistrationPageState(
-  tournamentId: string,
-  userId: string
-) {
-  return db.transaction(
-    async (tx) => {
-      const [registeredRows, [waiting], applicantWaitlistRows] =
-        await Promise.all([
-          tx
-            .select({ teamId: registrations.teamId })
-            .from(registrations)
-            .where(eq(registrations.tournamentId, tournamentId)),
-          tx
-            .select({ value: count(tournamentWaitlistEntries.id) })
-            .from(tournamentWaitlistEntries)
-            .where(
-              and(
-                eq(tournamentWaitlistEntries.tournamentId, tournamentId),
-                eq(tournamentWaitlistEntries.status, "waiting")
-              )
-            ),
-          loadApplicantWaitlistRows(tx, tournamentId, userId),
-        ]);
-      return {
-        registeredRows,
-        waitlistCount: waiting?.value ?? 0,
-        applicantWaitlistRows,
-      };
-    },
-    { isolationLevel: "repeatable read", accessMode: "read only" }
-  );
 }
 
 export async function generateMetadata({
@@ -212,7 +143,7 @@ async function loadCandidateTeams(
 async function loadRegistrationFormState(
   tournament: VisibleTournament,
   user: NonNullable<Awaited<ReturnType<typeof getCurrentUser>>>,
-  registrationState: Awaited<ReturnType<typeof loadRegistrationPageState>>
+  registrationState: Awaited<ReturnType<typeof loadApplicantWaitlistState>>
 ) {
   const isHost = await resolveIsTournamentOrganizer(tournament, user);
   const options = await loadHostOptions(tournament, isHost);
@@ -247,6 +178,51 @@ async function loadRegistrationFormState(
   };
 }
 
+type ApplicantState = Awaited<ReturnType<typeof loadApplicantWaitlistState>>;
+
+function registrationAvailabilityFor(
+  tournament: VisibleTournament,
+  registrationState: ApplicantState
+) {
+  return {
+    capacity: tournament.registrationCapacity,
+    deadline: tournament.registrationDeadline?.toISOString() ?? null,
+    registeredCount: registrationState.registeredRows.length,
+    waitlistCount: registrationState.waitlistCount,
+  };
+}
+
+function registrationPresentationIsOpen(
+  tournament: VisibleTournament,
+  deadline: string | null
+): boolean {
+  return (
+    canRegisterTeams(tournament) &&
+    registrationPresentationOpen(
+      tournament.status,
+      deadline,
+      new Date().toISOString()
+    )
+  );
+}
+
+function closedRegistrationView(
+  tournament: VisibleTournament,
+  registrationState: ApplicantState,
+  availability: ReturnType<typeof registrationAvailabilityFor>
+) {
+  return (
+    <RegistrationClosedView
+      tournamentSlug={tournament.slug}
+      availability={availability}
+      applicantRows={registrationState.applicantWaitlistRows}
+      tournamentId={
+        tournament.status === "registration_open" ? tournament.id : undefined
+      }
+    />
+  );
+}
+
 export default async function RegisterPage({ params, searchParams }: Props) {
   const { slug } = await params;
   const feedback = await searchParams;
@@ -257,21 +233,24 @@ export default async function RegisterPage({ params, searchParams }: Props) {
   const tournament = await getTournamentBySlugIfVisible(slug, user);
   if (!tournament) notFound();
 
-  const id = tournament.id;
-  const registrationState = await loadRegistrationPageState(id, user.id);
-  const registrationAvailability = {
-    capacity: tournament.registrationCapacity,
-    deadline: tournament.registrationDeadline?.toISOString() ?? null,
-    registeredCount: registrationState.registeredRows.length,
-    waitlistCount: registrationState.waitlistCount,
-  };
+  const registrationState = await loadApplicantWaitlistState({
+    tournamentId: tournament.id,
+    userId: user.id,
+  });
+  const registrationAvailability = registrationAvailabilityFor(
+    tournament,
+    registrationState
+  );
+  const presentationOpen = registrationPresentationIsOpen(
+    tournament,
+    registrationAvailability.deadline
+  );
 
-  if (!canRegisterTeams(tournament)) {
-    return (
-      <RegistrationClosedView
-        tournamentSlug={tournament.slug}
-        availability={registrationAvailability}
-      />
+  if (!presentationOpen) {
+    return closedRegistrationView(
+      tournament,
+      registrationState,
+      registrationAvailability
     );
   }
   const form = await loadRegistrationFormState(

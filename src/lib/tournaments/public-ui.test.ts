@@ -13,6 +13,7 @@ import {
   PublicTournamentPlay,
 } from "@/components/public-tournament-play";
 import type { PublicTournamentProjection } from "./public-projection";
+import { publicTournamentLifecycle } from "./public-refresh-policy";
 
 const publicView: PublicTournamentProjection = {
   tournament: {
@@ -273,5 +274,103 @@ describe("public tournament UI", () => {
     assert.match(html, /Queue position 7/);
     assert.match(html, />Withdraw from waitlist</);
     assert.doesNotMatch(html, /Other Waiting Team|Other University/);
+  });
+
+  it("closes registration presentation before, at, and after the deadline", async () => {
+    const loaded = await import("./public-refresh-policy");
+    const registrationPresentationOpen = (
+      loaded as unknown as {
+        registrationPresentationOpen?: (
+          status: string,
+          deadline: string | null,
+          now: string
+        ) => boolean;
+      }
+    ).registrationPresentationOpen;
+    assert.equal(typeof registrationPresentationOpen, "function");
+
+    const deadline = "2027-03-01T17:00:00.000Z";
+    assert.deepEqual(
+      [
+        "2027-03-01T16:59:59.999Z",
+        deadline,
+        "2027-03-01T17:00:00.001Z",
+      ].map((now) =>
+        registrationPresentationOpen!("registration_open", deadline, now)
+      ),
+      [true, false, false]
+    );
+    assert.deepEqual(
+      [
+        "2027-03-01T16:59:59.999Z",
+        deadline,
+        "2027-03-01T17:00:00.001Z",
+      ].map((now) =>
+        publicTournamentLifecycle({
+          date: "2027-03-02",
+          status: "registration_open",
+          hasLiveMatch: false,
+          today: "2027-03-01",
+          registrationDeadline: deadline,
+          now,
+        } as Parameters<typeof publicTournamentLifecycle>[0]).canRegister
+      ),
+      [true, false, false]
+    );
+  });
+
+  it("refreshes at the deadline boundary and keeps withdrawal visible", async () => {
+    const lifecycle = publicTournamentLifecycle({
+      date: "2027-03-02",
+      status: "registration_open",
+      hasLiveMatch: false,
+      today: "2027-03-01",
+      registrationDeadline: "2027-03-01T17:00:10.000Z",
+      now: "2027-03-01T17:00:00.000Z",
+    } as Parameters<typeof publicTournamentLifecycle>[0]);
+    assert.equal(lifecycle.canRegister, true);
+    assert.ok(
+      lifecycle.refreshPolicy.intervalMs != null &&
+        lifecycle.refreshPolicy.intervalMs <= 10_000
+    );
+
+    const panelModule = await import(
+      "@/app/(dashboard)/tournaments/[slug]/register/registration-availability-panel"
+    );
+    const panelExports = panelModule as unknown as {
+      RegistrationClosedView?: ComponentType<Record<string, unknown>>;
+      default?: {
+        RegistrationClosedView?: ComponentType<Record<string, unknown>>;
+      };
+    };
+    const RegistrationClosedView =
+      panelExports.RegistrationClosedView ??
+      panelExports.default?.RegistrationClosedView;
+    assert.equal(typeof RegistrationClosedView, "function");
+    const html = renderToStaticMarkup(
+      createElement(RegistrationClosedView!, {
+        tournamentSlug: "summer-classic",
+        availability: publicView.registrationAvailability,
+        applicantRows: [
+          {
+            teamId: "captain-team-id",
+            teamName: "Captain Team",
+            university: "Captain University",
+            queuePosition: 7,
+          },
+        ],
+        withdrawAction: "/withdraw-own-team",
+      })
+    );
+    assert.match(html, /Registration closed/);
+    assert.match(html, /Captain Team/);
+    assert.match(html, />Withdraw from waitlist</);
+  });
+
+  it("provides a shared production applicant query and action boundary", async () => {
+    const loaded = await import("./applicant-waitlist").catch(() => null);
+    assert.ok(loaded, "Missing production applicant waitlist boundary");
+    assert.equal(typeof loaded.loadApplicantWaitlistState, "function");
+    assert.equal(typeof loaded.withdrawApplicantWaitlistEntry, "function");
   });
 });

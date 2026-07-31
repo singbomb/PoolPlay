@@ -118,3 +118,83 @@ stale or tampered form cannot withdraw another team's row.
 - No direct client database mutation was added.
 
 No blocking concern remains.
+
+## Fix Round 1: Production List, Deadline, and Applicant Boundary
+
+### Review Findings and TDD RED
+
+The follow-up review identified three gaps: Explore did not load registration
+availability in production, presentation remained open at or after the exact
+deadline, and applicant reads/actions were embedded in the page without a
+database-backed privacy regression.
+
+The new focused regressions initially produced 18 tests with 14 passing and
+four intended failures. They required a production Explore loader, strict
+deadline presentation and refresh behavior, post-deadline withdrawal
+visibility, and a shared applicant query/action boundary.
+
+### Minimal Fix and GREEN
+
+- Explore now selects capacity/deadline with its public tournament rows and
+  loads registration and waiting counts in one grouped aggregate query for all
+  tournament IDs. The aggregate selects no team, user, requester, resolver,
+  operation, or queue-position identity.
+- Public lifecycle and the signed-in registration page use the same strict
+  `now < deadline` rule. Equality is closed. A boundary-aware refresh interval
+  accounts for the existing ten-percent client jitter so presentation refreshes
+  no later than the deadline.
+- Applicant reads and withdrawal orchestration now live in
+  `applicant-waitlist.ts`. Reads require the exact tournament, `waiting` status,
+  current user, and `captain` membership. Public invalidation runs only after
+  the atomic withdrawal succeeds.
+- The closed registration view retains the current applicant's withdrawal
+  control after the deadline while the tournament remains in the
+  `registration_open` stage. The database lock remains final mutation authority.
+
+The focused projection/UI command then passed 18/18.
+
+### Database Privacy Verification
+
+The disposable verifier seeds an own captain, another user's captain, another
+tournament, a terminal row, and an own non-captain row. Only the own captain's
+waiting row in the requested tournament is returned. A tampered withdrawal of
+the other user's team rejects with the waitlist status/resolution snapshot and
+audit count unchanged and with zero success invalidations. A valid own
+withdrawal invokes success exactly once.
+
+Using the existing cached external PGlite/Drizzle runtime without adding a
+project dependency, a fresh embedded PostgreSQL database replayed all 46 sorted
+migrations, passed `verify-catalog.sql`, matched all 13 exact expected catalog
+fingerprints, and ran the production applicant verifier:
+
+```text
+PGLITE_TASK6_PASS migrations=46 catalog=13
+```
+
+The Docker-backed bootstrap invokes the same applicant verifier. It remains
+blocked before bootstrap because the Docker engine is unavailable:
+
+```text
+The Docker engine is not running. Start Docker or run: colima start
+```
+
+### Fix Round 1 Verification
+
+- Focused public projection/UI regressions: 18 passed, 0 failed.
+- `npm run typecheck`: passed.
+- Scoped ESLint across all fix-round source, test, and verifier files: passed.
+- `npm run lint:backend`: passed.
+- `npm test`: 324 tests across 66 suites passed, 0 failed.
+- Public availability identity and DTO scans: passed with no private waitlist
+  fields in the Explore aggregate or availability projections.
+- File length scan: every scoped file is at most 500 lines.
+- TypeScript AST scan: every function in the seven changed production/verifier
+  files is at most 50 lines.
+- Scoped shadow-repository `git diff --check`: passed.
+
+### Remaining Verification Boundary
+
+PGlite validates migration replay, catalog shape, transaction rollback,
+applicant filtering, mutation authorization, audit isolation, and success-only
+invalidation. It does not replace the real PostgreSQL 17 Docker bootstrap;
+that committed gate should be rerun when Docker or Colima is available.

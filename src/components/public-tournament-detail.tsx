@@ -12,7 +12,7 @@
 
 import { Calendar } from "lucide-react";
 import Link from "next/link";
-import { useSyncExternalStore } from "react";
+import { useEffect, useState } from "react";
 import { HeaderNav } from "@/components/layout/header-nav";
 import { PoolPlayMark } from "@/components/layout/poolplay-mark";
 import { PublicSiteFooter } from "@/components/layout/public-site-footer";
@@ -38,17 +38,27 @@ interface AuthProfile {
   fullName: string;
 }
 
-function subscribeToLocalDate(onStoreChange: () => void): () => void {
-  const timer = window.setInterval(onStoreChange, 60_000);
-  document.addEventListener("visibilitychange", onStoreChange);
-  return () => {
-    window.clearInterval(timer);
-    document.removeEventListener("visibilitychange", onStoreChange);
-  };
-}
-
-function useLocalToday(): string {
-  return useSyncExternalStore(subscribeToLocalDate, todayISO, () => "");
+function useLocalNow(deadline: string | null): string {
+  const [now, setNow] = useState("");
+  useEffect(() => {
+    let timer: number | undefined;
+    const update = () => {
+      const currentMs = Date.now();
+      setNow(new Date(currentMs).toISOString());
+      const deadlineMs = deadline == null ? NaN : Date.parse(deadline);
+      const remainingMs = deadlineMs - currentMs;
+      const delay =
+        Number.isFinite(remainingMs) && remainingMs > 0
+          ? Math.min(60_000, remainingMs)
+          : 60_000;
+      timer = window.setTimeout(update, Math.max(1, delay));
+    };
+    update();
+    return () => {
+      if (timer != null) window.clearTimeout(timer);
+    };
+  }, [deadline]);
+  return now;
 }
 
 function formatRegistrationDeadline(value: string): string {
@@ -232,12 +242,15 @@ function TournamentHero({
   view: PublicTournamentProjection;
 }) {
   const tournament = view.tournament;
-  const today = useLocalToday();
+  const registrationDeadline = view.registrationAvailability.deadline;
+  const now = useLocalNow(registrationDeadline);
   const lifecycle = publicTournamentLifecycle({
     date: tournament.date,
     hasLiveMatch: view.summary.liveMatches > 0,
     status: tournament.status,
-    today,
+    today: now ? todayISO() : "",
+    registrationDeadline,
+    now,
   });
   return (
     <section className="space-y-6">
