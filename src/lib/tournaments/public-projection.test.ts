@@ -379,7 +379,7 @@ describe("buildPublicTournamentListProjection", () => {
   });
 
   it("loads production explore availability in one identity-free batch", async () => {
-    const loaded = await import("@/app/explore/page");
+    const loaded = await import("./public-list-loader");
     const moduleExports = loaded as unknown as {
       loadPublicTournamentList?: unknown;
       default?: { loadPublicTournamentList?: unknown };
@@ -408,6 +408,20 @@ describe("buildPublicTournamentListProjection", () => {
           registrationCapacity: 24,
           registrationDeadline: new Date("2027-03-01T17:00:00.000Z"),
         },
+        {
+          id: "second-tournament-private-id",
+          slug: "spring-invitational",
+          name: "Spring Invitational",
+          description: "A second visible event.",
+          location: "Akron",
+          date: "2027-03-20",
+          status: "registration_open",
+          gender: "womens",
+          region: "north",
+          hostSchoolId: null,
+          registrationCapacity: null,
+          registrationDeadline: null,
+        },
       ],
       listAvailability: async (ids: string[]) => {
         availabilityBatches.push(ids);
@@ -430,7 +444,9 @@ describe("buildPublicTournamentListProjection", () => {
         rows.map((row) => ({ ...row, hostSchool: null })),
     });
 
-    assert.deepEqual(availabilityBatches, [["tournament-private-id"]]);
+    assert.deepEqual(availabilityBatches, [
+      ["tournament-private-id", "second-tournament-private-id"],
+    ]);
     assert.deepEqual(result, [
       {
         slug: "lake-effect-classic",
@@ -446,6 +462,23 @@ describe("buildPublicTournamentListProjection", () => {
           deadline: "2027-03-01T17:00:00.000Z",
           registeredCount: 20,
           waitlistCount: 3,
+        },
+        hostSchool: null,
+      },
+      {
+        slug: "spring-invitational",
+        name: "Spring Invitational",
+        description: "A second visible event.",
+        location: "Akron",
+        date: "2027-03-20",
+        status: "registration_open",
+        gender: "womens",
+        region: "north",
+        registrationAvailability: {
+          capacity: null,
+          deadline: null,
+          registeredCount: 0,
+          waitlistCount: 0,
         },
         hostSchool: null,
       },

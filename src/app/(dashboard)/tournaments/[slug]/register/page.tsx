@@ -50,8 +50,6 @@ import {
   RegistrationOpenView,
 } from "./registration-availability-panel";
 
-export { ApplicantWaitlistEntries } from "./registration-availability-panel";
-
 interface Props {
   params: Promise<{ slug: string }>;
   searchParams: Promise<{ withdrawn?: string; withdrawError?: string }>;

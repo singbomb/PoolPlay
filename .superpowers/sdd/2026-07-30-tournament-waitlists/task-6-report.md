@@ -198,3 +198,86 @@ PGlite validates migration replay, catalog shape, transaction rollback,
 applicant filtering, mutation authorization, audit isolation, and success-only
 invalidation. It does not replace the real PostgreSQL 17 Docker bootstrap;
 that committed gate should be rerun when Docker or Colima is available.
+
+## Fix Round 2: App Router Export Safety
+
+### TDD RED
+
+The production Explore loader was exported from `app/explore/page.tsx`, and the
+register page re-exported the applicant component solely for tests. App Router
+page modules permit only framework route exports.
+
+The new route-contract regression failed with the exact unexpected Explore
+export:
+
+```text
+actual: [ 'default', 'dynamic', 'loadPublicTournamentList', 'metadata' ]
+expected: [ 'default', 'dynamic', 'metadata' ]
+```
+
+The strengthened list regression also failed because the required normal
+module did not yet exist:
+
+```text
+ERR_MODULE_NOT_FOUND: Cannot find module 'public-list-loader'
+```
+
+The combined RED run had 19 tests, 17 passing and two intended failures.
+
+### Minimal Fix and GREEN
+
+The query, production dependencies, batching orchestration, default aggregate
+handling, and public projection handoff moved unchanged into
+`public-list-loader.ts`. The Explore page imports the loader and now exports
+only `metadata`, `dynamic`, and its default component. The register page now
+exports only `generateMetadata` and its default component; the applicant UI
+test imports the component's actual module.
+
+The batching fixture now contains two visible tournaments and proves:
+
+- the availability dependency is called exactly once;
+- both tournament IDs are passed together in that one call;
+- both public DTOs contain required availability;
+- a missing aggregate row becomes zero registered and zero waiting; and
+- injected waitlist team, university, and requester identities are stripped.
+
+The focused projection/UI command passed 19/19 after extraction. The focused
+projection/UI/safety command passed 21/21.
+
+### Production Build and Type Generation
+
+`npx next typegen` generated route types successfully, and the subsequent
+`npm run typecheck` passed. The direct route-module regression independently
+confirmed the exact allowed export sets for both changed page files.
+
+`npm run build` was attempted before and after the fix. Both attempts stopped
+during `Creating an optimized production build` because this environment could
+not fetch the configured Google Fonts:
+
+```text
+Failed to fetch `Outfit` from Google Fonts.
+Failed to fetch `Plus Jakarta Sans` from Google Fonts.
+```
+
+Turbopack did not advance beyond asset compilation, so this report does not
+claim a successful production build.
+
+### Fix Round 2 Verification
+
+- Focused projection/UI regressions: 19 passed, 0 failed.
+- Focused projection/UI/read-safety regressions: 21 passed, 0 failed.
+- `npm test`: 325 tests across 66 suites passed, 0 failed.
+- `npx next typegen`: passed.
+- `npm run typecheck`: passed after route type generation.
+- Scoped ESLint for the loader, pages, panel, and tests: passed.
+- `npm run lint:backend`: passed.
+- Public loader identity and availability DTO scans: passed.
+- Every fix-round file remains below 500 lines; every changed production
+  function remains at most 50 lines.
+- Shadow-repository `git diff --check`: passed.
+
+The applicant query/action module, database verifier, deadline behavior, and
+public aggregate query semantics were not changed in this round. The prior
+46-migration PGlite applicant/privacy result therefore remains applicable and
+was not rerun. No blocking concern remains beyond the font-network production
+build boundary described above.

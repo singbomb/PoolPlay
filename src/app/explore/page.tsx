@@ -18,20 +18,6 @@
 
 import Link from "next/link";
 import { unstable_cache } from "next/cache";
-import { db } from "@/lib/db";
-import {
-  registrations,
-  tournamentWaitlistEntries,
-  tournaments,
-} from "@/lib/db/schema";
-import {
-  and,
-  countDistinct,
-  desc,
-  eq,
-  inArray,
-  ne,
-} from "drizzle-orm";
 import { buttonVariants } from "@/components/ui/button";
 import { HeaderNav } from "@/components/layout/header-nav";
 import { PoolPlayMark } from "@/components/layout/poolplay-mark";
@@ -39,104 +25,14 @@ import { ThemeToggle } from "@/components/theme-toggle";
 import { UserMenu } from "@/components/layout/user-menu";
 import { getCurrentAuthProfile } from "@/lib/auth";
 import { TournamentGrid } from "@/components/tournament-grid";
-import { enrichTournamentsWithHostSchools } from "@/lib/tournaments/host-school";
 import { PUBLIC_TOURNAMENTS_CACHE_TAG } from "@/lib/tournaments/public-cache";
-import { buildPublicTournamentListProjection } from "@/lib/tournaments/public-projection";
+import { loadPublicTournamentList } from "@/lib/tournaments/public-list-loader";
 import { pageMetadata } from "@/lib/metadata";
 import { PublicSiteFooter } from "@/components/layout/public-site-footer";
 
 export const metadata = pageMetadata("Explore tournaments");
 
 export const dynamic = "force-dynamic";
-
-const publicTournamentListColumns = {
-  slug: tournaments.slug,
-  name: tournaments.name,
-  description: tournaments.description,
-  location: tournaments.location,
-  date: tournaments.date,
-  status: tournaments.status,
-  gender: tournaments.gender,
-  region: tournaments.region,
-  hostSchoolId: tournaments.hostSchoolId,
-  registrationCapacity: tournaments.registrationCapacity,
-  registrationDeadline: tournaments.registrationDeadline,
-};
-
-async function listPublicTournamentRows() {
-  return db
-    .select({ id: tournaments.id, ...publicTournamentListColumns })
-    .from(tournaments)
-    .where(ne(tournaments.status, "draft"))
-    .orderBy(desc(tournaments.date));
-}
-
-async function listPublicAvailability(tournamentIds: string[]) {
-  if (tournamentIds.length === 0) return [];
-  return db
-    .select({
-      tournamentId: tournaments.id,
-      registeredCount: countDistinct(registrations.id),
-      waitlistCount: countDistinct(tournamentWaitlistEntries.id),
-    })
-    .from(tournaments)
-    .leftJoin(
-      registrations,
-      eq(registrations.tournamentId, tournaments.id)
-    )
-    .leftJoin(
-      tournamentWaitlistEntries,
-      and(
-        eq(tournamentWaitlistEntries.tournamentId, tournaments.id),
-        eq(tournamentWaitlistEntries.status, "waiting")
-      )
-    )
-    .where(inArray(tournaments.id, tournamentIds))
-    .groupBy(tournaments.id);
-}
-
-type PublicTournamentRows = Awaited<ReturnType<typeof listPublicTournamentRows>>;
-type PublicAvailabilityRows = Awaited<ReturnType<typeof listPublicAvailability>>;
-
-interface PublicTournamentListDependencies {
-  listTournaments: () => Promise<PublicTournamentRows>;
-  listAvailability: (ids: string[]) => Promise<PublicAvailabilityRows>;
-  enrichHostSchools: typeof enrichTournamentsWithHostSchools;
-}
-
-const publicTournamentListDependencies: PublicTournamentListDependencies = {
-  listTournaments: listPublicTournamentRows,
-  listAvailability: listPublicAvailability,
-  enrichHostSchools: enrichTournamentsWithHostSchools,
-};
-
-export async function loadPublicTournamentList(
-  dependencies: PublicTournamentListDependencies =
-    publicTournamentListDependencies
-) {
-  const rows = await dependencies.listTournaments();
-  const availabilityRows = await dependencies.listAvailability(
-    rows.map((row) => row.id)
-  );
-  const availabilityByTournament = new Map(
-    availabilityRows.map((row) => [row.tournamentId, row])
-  );
-  const sourceRows = rows.map((row) => {
-    const aggregate = availabilityByTournament.get(row.id);
-    return {
-      ...row,
-      registrationAvailability: {
-        capacity: row.registrationCapacity,
-        deadline: row.registrationDeadline?.toISOString() ?? null,
-        registeredCount: aggregate?.registeredCount ?? 0,
-        waitlistCount: aggregate?.waitlistCount ?? 0,
-      },
-    };
-  });
-  return buildPublicTournamentListProjection(
-    await dependencies.enrichHostSchools(sourceRows)
-  );
-}
 
 const getPublicTournaments = unstable_cache(
   loadPublicTournamentList,

@@ -233,7 +233,7 @@ describe("public tournament UI", () => {
 
   it("renders applicant-only queue positions with withdrawal controls", async () => {
     const loaded = await import(
-      "@/app/(dashboard)/tournaments/[slug]/register/page"
+      "@/app/(dashboard)/tournaments/[slug]/register/registration-availability-panel"
     );
     const pageExports = loaded as unknown as {
       ApplicantWaitlistEntries?: unknown;
@@ -274,6 +274,27 @@ describe("public tournament UI", () => {
     assert.match(html, /Queue position 7/);
     assert.match(html, />Withdraw from waitlist</);
     assert.doesNotMatch(html, /Other Waiting Team|Other University/);
+  });
+
+  it("keeps App Router pages free of test-only exports", async () => {
+    const [exploreLoaded, registerLoaded] = await Promise.all([
+      import("@/app/explore/page"),
+      import("@/app/(dashboard)/tournaments/[slug]/register/page"),
+    ]);
+    const routeExportNames = (loaded: Record<string, unknown>) => {
+      const direct = Object.keys(loaded).filter(
+        (name) => name !== "module.exports"
+      );
+      const nested = loaded.default;
+      return direct.length > 1 || typeof nested !== "object" || nested == null
+        ? direct.sort()
+        : Object.keys(nested).sort();
+    };
+    const exploreExports = routeExportNames(exploreLoaded);
+    const registerExports = routeExportNames(registerLoaded);
+
+    assert.deepEqual(exploreExports, ["default", "dynamic", "metadata"]);
+    assert.deepEqual(registerExports, ["default", "generateMetadata"]);
   });
 
   it("closes registration presentation before, at, and after the deadline", async () => {
