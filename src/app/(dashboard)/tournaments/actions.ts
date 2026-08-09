@@ -50,6 +50,8 @@ import {
   canEditRegistrations,
   canEditTournamentSetup,
   resolveIsTournamentOrganizer,
+  tournamentCreatorPromotableRoles,
+  tournamentCreatorRoleUpdate,
   tournamentPreparationLockedReason,
 } from "@/lib/tournaments/permissions";
 import {
@@ -172,11 +174,17 @@ export async function createTournament(formData: FormData) {
       })
       .returning();
 
-    if (user.role !== "organizer") {
+    const roleUpdate = tournamentCreatorRoleUpdate(user.role);
+    if (roleUpdate) {
       await tx
         .update(users)
-        .set({ role: "organizer" })
-        .where(eq(users.id, user.id));
+        .set({ role: roleUpdate })
+        .where(
+          and(
+            eq(users.id, user.id),
+            inArray(users.role, [...tournamentCreatorPromotableRoles])
+          )
+        );
     }
     await registerHostSchoolTeamsOnCreate(
       created.id,

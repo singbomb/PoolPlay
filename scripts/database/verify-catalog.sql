@@ -214,6 +214,7 @@ BEGIN
       ('school_members_one_president_per_school'),
       ('school_members_school_user_unique'),
       ('sets_match_set_number_unique'),
+      ('team_members_team_user_unique'),
       ('teams_name_university_gender_unique'),
       ('teams_slug_unique'),
       ('tournaments_slug_unique')
