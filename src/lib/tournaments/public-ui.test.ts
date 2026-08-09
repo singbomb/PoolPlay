@@ -12,6 +12,7 @@ import {
   PublicTournamentAction,
   PublicTournamentPlay,
 } from "@/components/public-tournament-play";
+import { todayISO } from "@/lib/tournament-status";
 import type { PublicTournamentProjection } from "./public-projection";
 import { publicTournamentLifecycle } from "./public-refresh-policy";
 
@@ -402,7 +403,7 @@ describe("public tournament UI", () => {
         TournamentGrid: ComponentType<Record<string, unknown>>;
       }
     ).TournamentGrid;
-    const today = new Date().toISOString().slice(0, 10);
+    const today = todayISO();
     const html = renderToStaticMarkup(
       createElement(TournamentGrid, {
         tournaments: [
