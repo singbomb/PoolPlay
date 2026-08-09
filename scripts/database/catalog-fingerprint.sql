@@ -28,6 +28,7 @@ WITH app_tables(table_name) AS (
     ('tournament_chat_read_cursors'),
     ('tournament_email_sends'),
     ('tournament_waivers'),
+    ('tournament_waitlist_entries'),
     ('tournaments'),
     ('users'),
     ('waiver_completions')
@@ -182,7 +183,8 @@ functions_manifest AS (
       'current_user_can_access_tournament_chat',
       'current_user_can_view_match',
       'enforce_bracket_match_edge_acyclic',
-      'enforce_bracket_tournament_ownership'
+      'enforce_bracket_tournament_ownership',
+      'enforce_waitlist_registration_ownership'
     )
   )
   OR (
@@ -199,7 +201,8 @@ triggers_manifest AS (
     trigger_row.tgenabled,
     trigger_row.tgtype,
     procedure_namespace.nspname,
-    procedure.proname
+    procedure.proname,
+    pg_get_triggerdef(trigger_row.oid, true)
   ) AS value
   FROM pg_trigger trigger_row
   JOIN pg_class relation ON relation.oid = trigger_row.tgrelid
@@ -214,7 +217,9 @@ triggers_manifest AS (
     'divisions_enforce_bracket_match_tournament',
     'divisions_validate_bracket_match_tournament',
     'matches_enforce_bracket_tournament',
-    'matches_validate_bracket_tournament'
+    'matches_validate_bracket_tournament',
+    'registrations_enforce_waitlist_ownership',
+    'tournament_waitlist_entries_enforce_registration_ownership'
   )
     AND NOT trigger_row.tgisinternal
   ORDER BY relation.relname, trigger_row.tgname

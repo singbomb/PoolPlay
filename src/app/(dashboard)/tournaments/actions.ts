@@ -33,16 +33,16 @@ import {
   pools,
   brackets,
 } from "@/lib/db/schema";
-import { eq, and, ne, inArray, or } from "drizzle-orm";
-import { requireUser, isAdmin } from "@/lib/auth";
+import { eq, and, ne, inArray, or, count } from "drizzle-orm";
+import { requireUser } from "@/lib/auth";
 import {
   createTournamentSchema,
   createDivisionSchema,
+  registrationAvailabilitySchema,
   updateMatchFormatSchema,
 } from "@/lib/validators";
 import { flagBlockedContent } from "@/lib/admin/content-flags";
-import { getHostingSchoolForUser } from "@/lib/schools/hosting";
-import { registerHostSchoolTeamsOnCreate } from "@/lib/tournaments/registrations";
+import { createTournamentWithHostLocks } from "@/lib/tournaments/tournament-creation";
 import { slugify, uniqueSlug } from "@/lib/utils/slug";
 import { isTournamentArchived } from "@/lib/tournament-status";
 import {
@@ -75,10 +75,15 @@ import {
   removeDivisionPreservingRegistrationsAtomically,
   removeRegistrationsAtomically,
 } from "@/lib/tournaments/registration-roster-mutations";
+import { registrationAvailabilityLockedStateError } from "@/lib/tournaments/registrations";
 import {
   OperationConflictError,
   OperationValidationError,
 } from "@/lib/tournaments/competition-operation-rules";
+import {
+  promoteNextWaitlistedTeamAtomically,
+  removeWaitlistEntryAtomically,
+} from "@/lib/tournaments/waitlist-operations";
 import { isCreatablePlayFormat } from "@/lib/labels/play-format";
 import {
   invalidatePublicTournamentCaches,
@@ -99,6 +104,29 @@ function competitionOperationError(error: unknown): string {
   }
   console.error("Competition operation failed", error);
   return "Could not update registrations. Try again.";
+}
+
+function waitlistDomainError(error: unknown): string | null {
+  if (
+    error instanceof OperationConflictError ||
+    error instanceof OperationValidationError
+  ) {
+    return error.message;
+  }
+  return null;
+}
+
+async function invalidateTournamentRegistrationAvailability(
+  tournamentId: string
+): Promise<void> {
+  revalidatePath("/tournaments");
+  revalidatePath("/explore");
+  revalidatePath("/dashboard");
+  revalidatePath("/tournaments/[slug]", "page");
+  revalidatePath("/tournaments/[slug]/register", "page");
+  await invalidatePublicTournamentCachesByIds([tournamentId], {
+    listing: true,
+  });
 }
 
 export async function createTournament(formData: FormData) {
@@ -133,17 +161,6 @@ export async function createTournament(formData: FormData) {
   ]);
   if (contentError) return { error: contentError };
 
-  const hostSchool = await getHostingSchoolForUser(
-    parsed.data.hostSchoolId,
-    user.id,
-    isAdmin(user)
-  );
-  if (!hostSchool) {
-    return {
-      error: "Select a school you represent as president or officer",
-    };
-  }
-
   const base = slugify(parsed.data.name, "tournament");
   const existingSlugs = await db
     .select({ slug: tournaments.slug })
@@ -153,39 +170,22 @@ export async function createTournament(formData: FormData) {
     existingSlugs.map((t) => t.slug)
   );
 
-  const tournament = await db.transaction(async (tx) => {
-    const [created] = await tx
-      .insert(tournaments)
-      .values({
-        organizerId: user.id,
-        hostSchoolId: hostSchool.id,
-        gender: hostSchool.gender,
-        region: hostSchool.region,
-        name: parsed.data.name,
-        slug,
-        description: parsed.data.description || null,
-        date: parsed.data.date,
-        location: parsed.data.location,
-        address: parsed.data.address || null,
-        playFormat: parsed.data.playFormat,
-        status: "draft",
-      })
-      .returning();
-
-    if (user.role !== "organizer") {
-      await tx
-        .update(users)
-        .set({ role: "organizer" })
-        .where(eq(users.id, user.id));
-    }
-    await registerHostSchoolTeamsOnCreate(
-      created.id,
-      hostSchool.id,
-      user.id,
-      tx as unknown as typeof db
-    );
-    return created;
-  });
+  let tournament: Awaited<ReturnType<typeof createTournamentWithHostLocks>>;
+  try {
+    tournament = await createTournamentWithHostLocks({
+      actorId: user.id,
+      hostSchoolId: parsed.data.hostSchoolId,
+      name: parsed.data.name,
+      slug,
+      description: parsed.data.description || null,
+      date: parsed.data.date,
+      location: parsed.data.location,
+      address: parsed.data.address || null,
+      playFormat: parsed.data.playFormat,
+    });
+  } catch (error) {
+    return { error: competitionOperationError(error) };
+  }
 
   redirect(`/tournaments/${tournament.slug}`);
 }
@@ -348,6 +348,98 @@ export async function updateTournamentListingDetails(
     location,
     address,
   };
+}
+
+export async function updateTournamentRegistrationAvailability(
+  tournamentId: string,
+  values: { capacity: number | null; deadline: string | null }
+) {
+  const user = await requireUser();
+  const parsed = registrationAvailabilitySchema.safeParse(values);
+  if (!parsed.success) {
+    const error = parsed.error.issues[0]?.message;
+    return { error: error ?? "Enter valid registration availability settings" };
+  }
+  const result = await db.transaction(async (tx) => {
+    const executor = tx as unknown as typeof db;
+    const tournament = await loadLockedTournamentForOrganizer(
+      tournamentId,
+      user.id,
+      executor
+    );
+    if (!tournament) {
+      return { error: "Only the organizer can edit registration availability" };
+    }
+    const lockedStateError = registrationAvailabilityLockedStateError(
+      tournament.date
+    );
+    if (lockedStateError) return { error: lockedStateError };
+    const [row] = await executor
+      .select({ value: count() })
+      .from(registrations)
+      .where(eq(registrations.tournamentId, tournamentId));
+    const activeCount = row?.value ?? 0;
+    if (parsed.data.capacity != null && parsed.data.capacity < activeCount) {
+      return { error: `Capacity cannot be below ${activeCount} active registrations` };
+    }
+    await executor
+      .update(tournaments)
+      .set({
+        registrationCapacity: parsed.data.capacity,
+        registrationDeadline: parsed.data.deadline
+          ? new Date(parsed.data.deadline)
+          : null,
+        updatedAt: new Date(),
+      })
+      .where(eq(tournaments.id, tournamentId));
+    return { success: true as const };
+  });
+  if ("error" in result) return result;
+
+  await invalidateTournamentRegistrationAvailability(tournamentId);
+  return { success: true as const };
+}
+
+export async function promoteNextWaitlistedTeam(
+  tournamentId: string,
+  operationId: string
+) {
+  const user = await requireUser();
+  try {
+    const result = await promoteNextWaitlistedTeamAtomically({
+      tournamentId,
+      actorUserId: user.id,
+      operationId,
+    });
+    await invalidateTournamentRegistrationAvailability(tournamentId);
+    return { success: true as const, teamId: result.teamId };
+  } catch (error) {
+    const message = waitlistDomainError(error);
+    if (message) return { error: message };
+    console.error("Waitlist promotion failed", error);
+    throw new Error("Waitlist promotion failed");
+  }
+}
+
+export async function removeWaitlistedTeam(
+  tournamentId: string,
+  waitlistEntryId: string
+) {
+  const user = await requireUser();
+  try {
+    await removeWaitlistEntryAtomically({
+      tournamentId,
+      waitlistEntryId,
+      actorUserId: user.id,
+    });
+    await invalidateTournamentRegistrationAvailability(tournamentId);
+    return { success: true as const };
+  } catch (error) {
+    const message = waitlistDomainError(error);
+    if (message) return { error: message };
+    console.error("Waitlist removal failed", error);
+    throw new Error("Waitlist removal failed");
+  }
 }
 
 const PACKET_NOTES_MAX_LENGTH = 12000;
@@ -1378,7 +1470,9 @@ export async function bulkRemoveRegistrations(
     return { error: competitionOperationError(error) };
   }
 
-  await invalidatePublicTournamentCachesByIds([tournamentId]);
+  await invalidatePublicTournamentCachesByIds([tournamentId], {
+    listing: true,
+  });
   revalidatePath("/tournaments/[slug]", "page");
   revalidatePath("/tournaments/[slug]/register", "page");
   revalidatePath("/tournaments/[slug]/brackets", "page");

@@ -14,7 +14,10 @@ import type {
   TeamGender,
   TeamRegion,
 } from "@/types";
-import { buildReleasedProjection } from "./public-projection-builders";
+import {
+  buildPublicRegistrationAvailability,
+  buildReleasedProjection,
+} from "./public-projection-builders";
 
 export { buildPublicTournamentListProjection } from "./public-list-projection";
 
@@ -37,6 +40,8 @@ export interface PublicSourceTournament {
   location: string;
   address: string | null;
   status: string;
+  registrationCapacity: number | null;
+  registrationDeadline: Date | string | null;
   gender: TeamGender;
   region: TeamRegion;
   matchFormat: MatchFormat;
@@ -98,6 +103,17 @@ export interface PublicTournamentProjectionSource {
   teams: Array<{ id: string; name: string; university: string }>;
   courts: Array<{ id: string; name: string }>;
   sets: Array<PublicScoreSet & { matchId: string; setNumber: number }>;
+  registrationAvailability: {
+    registeredCount: number;
+    waitlistCount: number;
+  };
+}
+
+export interface PublicRegistrationAvailability {
+  capacity: number | null;
+  deadline: string | null;
+  registeredCount: number;
+  waitlistCount: number;
 }
 
 export interface PublicMatchView {
@@ -179,6 +195,7 @@ export interface PublicTournamentProjection {
     matches: number;
     liveMatches: number;
   };
+  registrationAvailability: PublicRegistrationAvailability;
   schedule: PublicMatchView[];
   divisions: Array<{
     name: string;
@@ -248,6 +265,7 @@ export function buildPublicTournamentProjection(
   return {
     tournament: publicTournamentHeader(source),
     summary: publicSummary(schedule, divisions),
+    registrationAvailability: buildPublicRegistrationAvailability(source),
     schedule,
     divisions,
   };

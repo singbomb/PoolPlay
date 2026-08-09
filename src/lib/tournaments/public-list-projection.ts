@@ -13,6 +13,7 @@ import type {
   TeamGender,
   TeamRegion,
 } from "@/types";
+import type { PublicRegistrationAvailability } from "./public-projection";
 
 interface PublicHostSchool {
   name: string;
@@ -29,6 +30,7 @@ export interface PublicTournamentListSourceItem {
   status: string;
   gender: TeamGender;
   region: TeamRegion;
+  registrationAvailability: PublicRegistrationAvailability;
   hostSchool: PublicHostSchool | null;
 }
 
@@ -41,7 +43,19 @@ export interface PublicTournamentListItem {
   status: string;
   gender: TeamGender;
   region: TeamRegion;
+  registrationAvailability: PublicRegistrationAvailability;
   hostSchool: PublicHostSchool | null;
+}
+
+function publicRegistrationAvailability(
+  availability: PublicRegistrationAvailability
+): PublicRegistrationAvailability {
+  return {
+    capacity: availability.capacity,
+    deadline: availability.deadline,
+    registeredCount: availability.registeredCount,
+    waitlistCount: availability.waitlistCount,
+  };
 }
 
 function publicHostSchool(
@@ -70,6 +84,9 @@ export function buildPublicTournamentListProjection<
     status: row.status,
     gender: row.gender,
     region: row.region,
+    registrationAvailability: publicRegistrationAvailability(
+      row.registrationAvailability
+    ),
     hostSchool: publicHostSchool(row.hostSchool),
   }));
 }
