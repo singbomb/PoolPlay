@@ -243,7 +243,7 @@ async function verifyRegistrationAndPaymentRaces(): Promise<void> {
     )
   );
   assert.deepEqual(
-    registrations.map((result) => result.count),
+    registrations.map((result) => result.acceptedCount),
     [1, 1]
   );
 

@@ -18,9 +18,6 @@
 
 import Link from "next/link";
 import { unstable_cache } from "next/cache";
-import { db } from "@/lib/db";
-import { tournaments } from "@/lib/db/schema";
-import { desc, ne } from "drizzle-orm";
 import { buttonVariants } from "@/components/ui/button";
 import { HeaderNav } from "@/components/layout/header-nav";
 import { PoolPlayMark } from "@/components/layout/poolplay-mark";
@@ -28,9 +25,8 @@ import { ThemeToggle } from "@/components/theme-toggle";
 import { UserMenu } from "@/components/layout/user-menu";
 import { getCurrentAuthProfile } from "@/lib/auth";
 import { TournamentGrid } from "@/components/tournament-grid";
-import { enrichTournamentsWithHostSchools } from "@/lib/tournaments/host-school";
 import { PUBLIC_TOURNAMENTS_CACHE_TAG } from "@/lib/tournaments/public-cache";
-import { buildPublicTournamentListProjection } from "@/lib/tournaments/public-projection";
+import { loadPublicTournamentList } from "@/lib/tournaments/public-list-loader";
 import { pageMetadata } from "@/lib/metadata";
 import { PublicSiteFooter } from "@/components/layout/public-site-footer";
 
@@ -38,32 +34,46 @@ export const metadata = pageMetadata("Explore tournaments");
 
 export const dynamic = "force-dynamic";
 
-const publicTournamentListColumns = {
-  slug: tournaments.slug,
-  name: tournaments.name,
-  description: tournaments.description,
-  location: tournaments.location,
-  date: tournaments.date,
-  status: tournaments.status,
-  gender: tournaments.gender,
-  region: tournaments.region,
-  hostSchoolId: tournaments.hostSchoolId,
-};
-
 const getPublicTournaments = unstable_cache(
-  async () =>
-    buildPublicTournamentListProjection(
-      await enrichTournamentsWithHostSchools(
-        await db
-          .select(publicTournamentListColumns)
-          .from(tournaments)
-          .where(ne(tournaments.status, "draft"))
-          .orderBy(desc(tournaments.date))
-      )
-    ),
+  loadPublicTournamentList,
   ["public-tournaments"],
   { revalidate: 60, tags: [PUBLIC_TOURNAMENTS_CACHE_TAG] }
 );
+
+function ExploreHeader({
+  user,
+}: {
+  user: Awaited<ReturnType<typeof getCurrentAuthProfile>>;
+}) {
+  return (
+    <header className="sticky top-0 z-40 border-b bg-background/95 backdrop-blur-sm transition-[background-color,backdrop-filter] duration-300 ease-out motion-safe:animate-in motion-safe:fade-in-0 motion-safe:slide-in-from-top-1">
+      <div className="container mx-auto flex h-14 items-center justify-between gap-4 px-4 transition-[padding,gap] duration-300 ease-out">
+        <div className="flex min-w-0 items-center gap-4 sm:gap-6">
+          <PoolPlayMark href="/" wordmarkClassName="text-lg" />
+          <HeaderNav />
+        </div>
+        <div className="flex shrink-0 items-center gap-1">
+          <ThemeToggle />
+          {user ? (
+            <UserMenu fullName={user.fullName} email={user.email} />
+          ) : (
+            <>
+              <Link
+                href="/login"
+                className={buttonVariants({ variant: "ghost", size: "sm" })}
+              >
+                Sign In
+              </Link>
+              <Link href="/signup" className={buttonVariants({ size: "sm" })}>
+                Get Started
+              </Link>
+            </>
+          )}
+        </div>
+      </div>
+    </header>
+  );
+}
 
 export default async function ExplorePage() {
   const [user, allTournaments] = await Promise.all([
@@ -73,35 +83,7 @@ export default async function ExplorePage() {
 
   return (
     <div className="flex min-h-screen flex-col">
-      <header className="sticky top-0 z-40 border-b bg-background/95 backdrop-blur-sm transition-[background-color,backdrop-filter] duration-300 ease-out motion-safe:animate-in motion-safe:fade-in-0 motion-safe:slide-in-from-top-1">
-        <div className="container mx-auto flex h-14 items-center justify-between gap-4 px-4 transition-[padding,gap] duration-300 ease-out">
-          <div className="flex min-w-0 items-center gap-4 sm:gap-6">
-            <PoolPlayMark href="/" wordmarkClassName="text-lg" />
-            <HeaderNav />
-          </div>
-          <div className="flex shrink-0 items-center gap-1">
-            <ThemeToggle />
-            {user ? (
-              <UserMenu fullName={user.fullName} email={user.email} />
-            ) : (
-              <>
-                <Link
-                  href="/login"
-                  className={buttonVariants({ variant: "ghost", size: "sm" })}
-                >
-                  Sign In
-                </Link>
-                <Link
-                  href="/signup"
-                  className={buttonVariants({ size: "sm" })}
-                >
-                  Get Started
-                </Link>
-              </>
-            )}
-          </div>
-        </div>
-      </header>
+      <ExploreHeader user={user} />
 
       <main className="relative flex-1">
         <div

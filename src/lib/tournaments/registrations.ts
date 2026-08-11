@@ -21,9 +21,9 @@ import {
   registrationStatusEvents,
   registrations,
   schoolMembers,
-  schools,
   teamMembers,
   teams,
+  tournamentWaitlistEntries,
   tournaments,
   users,
 } from "@/lib/db/schema";
@@ -44,11 +44,45 @@ import {
   OperationConflictError,
   OperationValidationError,
 } from "@/lib/tournaments/competition-operation-rules";
+import {
+  allocateRegistrationCapacity,
+  registrationDeadlinePassed,
+} from "@/lib/tournaments/waitlist-policy";
+import {
+  lockRegistrationEligibilityRows,
+  type LockedRegistrationTeam,
+} from "@/lib/tournaments/registration-eligibility-locks";
+import { isTournamentArchived } from "@/lib/tournament-status";
 
 type DbClient = PaymentDbClient;
+type RegistrationDatabase = Pick<typeof db, "transaction">;
 const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 export const MAX_TEAM_REGISTRATION_BATCH_SIZE = 32;
+
+export type RegistrationPlacementResult = {
+  acceptedCount: number;
+  waitlistedCount: number;
+  replayed: boolean;
+};
+
+export function registrationAvailabilityLockedStateError(
+  tournamentDate: string,
+  today?: string
+): string | null {
+  return isTournamentArchived(tournamentDate, today)
+    ? "Archived tournament registration availability cannot be changed."
+    : null;
+}
+
+export function registrationPlacementCachePolicy(
+  replayed: boolean
+): { listing: boolean; revalidateRoutePatterns: boolean } {
+  return {
+    listing: !replayed,
+    revalidateRoutePatterns: !replayed,
+  };
+}
 
 function isUniqueViolation(e: unknown): boolean {
   if (
@@ -97,15 +131,7 @@ type RegistrationActor = {
   role: string;
 };
 
-type RegistrationTeamRow = {
-  id: string;
-  gender: (typeof teams.$inferSelect)["gender"];
-  schoolId: string | null;
-  schoolVerificationStatus:
-    | (typeof schools.$inferSelect)["verificationStatus"]
-    | null;
-  teamVerificationStatus: (typeof teams.$inferSelect)["verificationStatus"];
-};
+type RegistrationTeamRow = LockedRegistrationTeam;
 
 function registrationSelectionMatches(
   rows: Array<{ teamId: string }>,
@@ -114,6 +140,19 @@ function registrationSelectionMatches(
   if (rows.length !== teamIds.length) return false;
   const selected = new Set(teamIds);
   return rows.every((row) => selected.has(row.teamId));
+}
+
+function replayPlacementMatches(
+  acceptedRows: Array<{ teamId: string }>,
+  waitlistedRows: Array<{ teamId: string }>,
+  teamIds: string[]
+): boolean {
+  const acceptedTeamIds = teamIds.slice(0, acceptedRows.length);
+  const waitlistedTeamIds = teamIds.slice(acceptedRows.length);
+  return (
+    registrationSelectionMatches(acceptedRows, acceptedTeamIds) &&
+    registrationSelectionMatches(waitlistedRows, waitlistedTeamIds)
+  );
 }
 
 async function resolveHostInsideTransaction(
@@ -179,7 +218,7 @@ async function lockAndLoadTournament(
   return tournament;
 }
 
-async function findReplayCount(
+async function findReplayPlacement(
   client: DbClient,
   input: {
     tournamentId: string;
@@ -187,8 +226,8 @@ async function findReplayCount(
     actorId: string;
     operationId: string;
   }
-): Promise<number | null> {
-  const replayRows = await client
+): Promise<RegistrationPlacementResult | null> {
+  const acceptedRows = await client
     .select({ teamId: registrationStatusEvents.teamId })
     .from(registrationStatusEvents)
     .where(
@@ -199,31 +238,50 @@ async function findReplayCount(
         eq(registrationStatusEvents.reason, "registration_created")
       )
     );
-  if (replayRows.length === 0) return null;
-  if (!registrationSelectionMatches(replayRows, input.teamIds)) {
+  const waitlistedRows = await client
+    .select({ teamId: tournamentWaitlistEntries.teamId })
+    .from(tournamentWaitlistEntries)
+    .where(
+      and(
+        eq(tournamentWaitlistEntries.tournamentId, input.tournamentId),
+        eq(tournamentWaitlistEntries.requestedByUserId, input.actorId),
+        eq(tournamentWaitlistEntries.requestOperationId, input.operationId)
+      )
+    );
+  if (acceptedRows.length + waitlistedRows.length === 0) return null;
+  if (!replayPlacementMatches(acceptedRows, waitlistedRows, input.teamIds)) {
     throw new OperationConflictError(
       "This registration operation was already used for a different team selection"
     );
   }
-  return replayRows.length;
+  return {
+    acceptedCount: acceptedRows.length,
+    waitlistedCount: waitlistedRows.length,
+    replayed: true,
+  };
 }
 
 async function loadRegistrationTeams(
   client: DbClient,
   teamIds: string[]
 ): Promise<Map<string, RegistrationTeamRow>> {
-  const teamRows = await client
-    .select({
-      id: teams.id,
-      gender: teams.gender,
-      schoolId: teams.schoolId,
-      schoolVerificationStatus: schools.verificationStatus,
-      teamVerificationStatus: teams.verificationStatus,
-    })
-    .from(teams)
-    .leftJoin(schools, eq(teams.schoolId, schools.id))
-    .where(inArray(teams.id, teamIds));
-  return new Map(teamRows.map((team) => [team.id, team]));
+  return lockRegistrationEligibilityRows(client, teamIds);
+}
+
+export async function waitingTeamIdsForTournament(
+  tournamentId: string,
+  client: DbClient = db
+): Promise<string[]> {
+  const rows = await client
+    .select({ teamId: tournamentWaitlistEntries.teamId })
+    .from(tournamentWaitlistEntries)
+    .where(
+      and(
+        eq(tournamentWaitlistEntries.tournamentId, tournamentId),
+        eq(tournamentWaitlistEntries.status, "waiting")
+      )
+    );
+  return rows.map((row) => row.teamId);
 }
 
 async function loadCaptainTeamIds(
@@ -250,12 +308,12 @@ async function loadCaptainTeamIds(
   );
 }
 
-async function loadExistingRegistrationTeamIds(
+async function loadExistingPlacementTeamIds(
   client: DbClient,
   tournamentId: string,
   teamIds: string[]
 ): Promise<Set<string>> {
-  const rows = await client
+  const registrationRows = await client
     .select({ teamId: registrations.teamId })
     .from(registrations)
     .where(
@@ -264,7 +322,19 @@ async function loadExistingRegistrationTeamIds(
         inArray(registrations.teamId, teamIds)
       )
     );
-  return new Set(rows.map((row) => row.teamId));
+  const waitlistRows = await client
+    .select({ teamId: tournamentWaitlistEntries.teamId })
+    .from(tournamentWaitlistEntries)
+    .where(
+      and(
+        eq(tournamentWaitlistEntries.tournamentId, tournamentId),
+        inArray(tournamentWaitlistEntries.teamId, teamIds),
+        eq(tournamentWaitlistEntries.status, "waiting")
+      )
+    );
+  return new Set(
+    [...registrationRows, ...waitlistRows].map((row) => row.teamId)
+  );
 }
 
 function validateRegistrationBatch(input: {
@@ -297,7 +367,7 @@ function validateRegistrationBatch(input: {
     }
     if (input.existingTeamIds.has(teamId)) {
       throw new OperationConflictError(
-        "This team is already registered for this tournament."
+        "This team is already registered or waitlisted for this tournament."
       );
     }
   }
@@ -354,12 +424,82 @@ async function createRegistrationBatch(
   }
 }
 
-export async function registerTeamsAtomically(input: {
+async function databaseNow(client: DbClient): Promise<Date> {
+  const result = await client.execute<{ databaseNow: Date }>(sql`
+    SELECT clock_timestamp() AS "databaseNow"
+  `);
+  const [row] = Array.isArray(result)
+    ? result
+    : (result as unknown as { rows: Array<{ databaseNow: Date }> }).rows;
+  const value = row!.databaseNow;
+  return value instanceof Date ? value : new Date(value);
+}
+
+async function countActiveRegistrations(
+  client: DbClient,
+  tournamentId: string
+): Promise<number> {
+  const [row] = await client
+    .select({ count: sql<number>`count(*)::int` })
+    .from(registrations)
+    .where(eq(registrations.tournamentId, tournamentId));
+  return row?.count ?? 0;
+}
+
+async function hasActiveWaitlistEntries(
+  client: DbClient,
+  tournamentId: string
+): Promise<boolean> {
+  const [row] = await client
+    .select({ id: tournamentWaitlistEntries.id })
+    .from(tournamentWaitlistEntries)
+    .where(
+      and(
+        eq(tournamentWaitlistEntries.tournamentId, tournamentId),
+        eq(tournamentWaitlistEntries.status, "waiting")
+      )
+    )
+    .limit(1);
+  return row != null;
+}
+
+async function insertWaitlistBatch(
+  client: PaymentTransitionTransaction,
+  input: {
+    tournamentId: string;
+    teamIds: string[];
+    actorId: string;
+    operationId: string;
+  }
+): Promise<void> {
+  if (input.teamIds.length === 0) return;
+  try {
+    await client.insert(tournamentWaitlistEntries).values(
+      input.teamIds.map((teamId) => ({
+        tournamentId: input.tournamentId,
+        teamId,
+        requestedByUserId: input.actorId,
+        requestOperationId: input.operationId,
+      }))
+    );
+  } catch (error) {
+    if (isUniqueViolation(error)) {
+      throw new OperationConflictError(
+        "One or more teams are already registered or waitlisted for this tournament."
+      );
+    }
+    throw error;
+  }
+}
+
+type RegisterTeamsInput = {
   tournamentId: string;
   teamIds: string[];
   actor: RegistrationActor;
   operationId: string;
-}): Promise<{ count: number; replayed: boolean }> {
+};
+
+function validateRegistrationInput(input: RegisterTeamsInput): string[] {
   const uniqueIds = [...new Set(input.teamIds.filter(Boolean))];
   if (!UUID_RE.test(input.tournamentId)) {
     throw new OperationValidationError("Tournament ID is invalid.");
@@ -378,64 +518,130 @@ export async function registerTeamsAtomically(input: {
   if (uniqueIds.some((teamId) => !UUID_RE.test(teamId))) {
     throw new OperationValidationError("One or more team IDs are invalid.");
   }
+  return uniqueIds;
+}
 
-  return db.transaction(async (tx) => {
-    const client = tx;
-    const tournament = await lockAndLoadTournament(client, input.tournamentId);
-    const replayCount = await findReplayCount(client, {
-      tournamentId: input.tournamentId,
-      teamIds: uniqueIds,
-      actorId: input.actor.id,
-      operationId: input.operationId,
-    });
-    if (replayCount != null) {
-      return { count: replayCount, replayed: true };
-    }
-
-    if (!canRegisterTeams(tournament)) {
-      throw new OperationValidationError(
-        "Registration is not open for this tournament. Contact the host if you need to sign up."
-      );
-    }
-
-    const isHost = await resolveHostInsideTransaction(
-      client,
-      tournament,
-      input.actor
-    );
-
-    const teamById = await loadRegistrationTeams(client, uniqueIds);
-    const captainTeamIds = await loadCaptainTeamIds(
-      client,
-      input.actor.id,
-      uniqueIds,
-      isHost
-    );
-    const existingTeamIds = await loadExistingRegistrationTeamIds(
-      client,
-      input.tournamentId,
-      uniqueIds
-    );
-    validateRegistrationBatch({
-      tournamentGender: tournament.gender,
-      teamIds: uniqueIds,
-      teamById,
-      captainTeamIds,
-      existingTeamIds,
-      isHost,
-    });
-
-    const status = isHost ? "confirmed" : "pending";
-    await createRegistrationBatch(client, {
-      tournament,
-      teamIds: uniqueIds,
-      teamById,
-      actorId: input.actor.id,
-      operationId: input.operationId,
-      status,
-    });
-    return { count: uniqueIds.length, replayed: false };
+async function loadAndValidateTeams(
+  client: DbClient,
+  tournament: typeof tournaments.$inferSelect,
+  input: RegisterTeamsInput,
+  teamIds: string[]
+): Promise<{ isHost: boolean; teamById: Map<string, RegistrationTeamRow> }> {
+  const isHost = await resolveHostInsideTransaction(
+    client,
+    tournament,
+    input.actor
+  );
+  const teamById = await loadRegistrationTeams(client, teamIds);
+  const captainTeamIds = await loadCaptainTeamIds(
+    client,
+    input.actor.id,
+    teamIds,
+    isHost
+  );
+  const existingTeamIds = await loadExistingPlacementTeamIds(
+    client,
+    input.tournamentId,
+    teamIds
+  );
+  validateRegistrationBatch({
+    tournamentGender: tournament.gender,
+    teamIds,
+    teamById,
+    captainTeamIds,
+    existingTeamIds,
+    isHost,
   });
+  return { isHost, teamById };
+}
+
+async function placeValidatedTeams(
+  client: PaymentTransitionTransaction,
+  tournament: typeof tournaments.$inferSelect,
+  input: RegisterTeamsInput,
+  teamIds: string[],
+  validated: { isHost: boolean; teamById: Map<string, RegistrationTeamRow> }
+): Promise<RegistrationPlacementResult> {
+  const activeRegistrationCount = await countActiveRegistrations(
+    client,
+    tournament.id
+  );
+  const activeQueueExists = await hasActiveWaitlistEntries(
+    client,
+    tournament.id
+  );
+  const allocation = activeQueueExists
+    ? { acceptedTeamIds: [], waitlistedTeamIds: teamIds }
+    : allocateRegistrationCapacity({
+        teamIds,
+        capacity: tournament.registrationCapacity,
+        activeRegistrationCount,
+      });
+  await createRegistrationBatch(client, {
+    tournament,
+    teamIds: allocation.acceptedTeamIds,
+    teamById: validated.teamById,
+    actorId: input.actor.id,
+    operationId: input.operationId,
+    status: validated.isHost ? "confirmed" : "pending",
+  });
+  await insertWaitlistBatch(client, {
+    tournamentId: tournament.id,
+    teamIds: allocation.waitlistedTeamIds,
+    actorId: input.actor.id,
+    operationId: input.operationId,
+  });
+  return {
+    acceptedCount: allocation.acceptedTeamIds.length,
+    waitlistedCount: allocation.waitlistedTeamIds.length,
+    replayed: false,
+  };
+}
+
+async function placeRegistrationTransaction(
+  client: PaymentTransitionTransaction,
+  input: RegisterTeamsInput,
+  teamIds: string[]
+): Promise<RegistrationPlacementResult> {
+  const tournament = await lockAndLoadTournament(client, input.tournamentId);
+  const authoritativeNow = await databaseNow(client);
+  const replay = await findReplayPlacement(client, {
+    tournamentId: input.tournamentId,
+    teamIds,
+    actorId: input.actor.id,
+    operationId: input.operationId,
+  });
+  if (replay) return replay;
+  if (
+    registrationDeadlinePassed(
+      tournament.registrationDeadline,
+      authoritativeNow
+    )
+  ) {
+    throw new OperationValidationError("The registration deadline has passed.");
+  }
+  if (!canRegisterTeams(tournament)) {
+    throw new OperationValidationError(
+      "Registration is not open for this tournament. Contact the host if you need to sign up."
+    );
+  }
+  const validated = await loadAndValidateTeams(
+    client,
+    tournament,
+    input,
+    teamIds
+  );
+  return placeValidatedTeams(client, tournament, input, teamIds, validated);
+}
+
+export async function registerTeamsAtomically(
+  input: RegisterTeamsInput,
+  database: RegistrationDatabase = db
+): Promise<RegistrationPlacementResult> {
+  const teamIds = validateRegistrationInput(input);
+  return database.transaction((tx) =>
+    placeRegistrationTransaction(tx, input, teamIds)
+  );
 }
 
 /** Auto-register all teams under the hosting school as confirmed. */

@@ -26,10 +26,7 @@ import {
   formatTournamentDateDisplay,
   parseISODate,
 } from "@/lib/date-iso";
-import {
-  getFeaturedTournaments,
-  type FeaturedTournament,
-} from "@/lib/marketing/featured-tournaments";
+import type { FeaturedTournament } from "@/lib/marketing/featured-tournaments";
 import { cn } from "@/lib/utils";
 
 function formatDateParts(date: string) {
@@ -165,8 +162,11 @@ function TournamentTile({
   );
 }
 
-export async function FeaturedTournamentsSection() {
-  const tournaments = await getFeaturedTournaments(6);
+export function FeaturedTournamentsSection({
+  tournaments,
+}: {
+  tournaments: FeaturedTournament[];
+}) {
   const [lead, ...rest] = tournaments;
   const sidebar = rest.slice(0, 2);
   const rail = rest.slice(2);

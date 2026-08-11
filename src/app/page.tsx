@@ -25,6 +25,8 @@ import { UserMenu } from "@/components/layout/user-menu";
 import { Trophy, Users, Calendar, Zap, ArrowRight, Volleyball } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { getCurrentAuthProfile } from "@/lib/auth";
+import { getFeaturedTournaments } from "@/lib/marketing/featured-tournaments";
+import { loadPublicHomepageData } from "@/lib/marketing/homepage-data";
 import { pageMetadata } from "@/lib/metadata";
 import { PublicSiteFooter } from "@/components/layout/public-site-footer";
 import { TournamentDemoSection } from "@/components/marketing/tournament-demo-section";
@@ -70,7 +72,10 @@ const STATS = [
 ];
 
 export default async function HomePage() {
-  const user = await getCurrentAuthProfile();
+  const { user, tournaments } = await loadPublicHomepageData({
+    loadAuthProfile: getCurrentAuthProfile,
+    loadFeaturedTournaments: () => getFeaturedTournaments(6),
+  });
 
   return (
     <div className="flex min-h-screen flex-col">
@@ -195,7 +200,7 @@ export default async function HomePage() {
 
         <TournamentDemoSection />
 
-        <FeaturedTournamentsSection />
+        <FeaturedTournamentsSection tournaments={tournaments} />
 
         <section className="relative border-t">
           <div

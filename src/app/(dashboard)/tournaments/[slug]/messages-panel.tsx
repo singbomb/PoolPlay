@@ -131,32 +131,31 @@ export function TournamentMessagesPanel({
   const [success, setSuccess] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!canEdit) {
-      setRecipientCount(null);
-      setSkippedNoCaptainCount(0);
-      setSkippedTeams([]);
-      setPreviewLoading(false);
-      return;
-    }
+    if (!canEdit) return;
+
     let cancelled = false;
-    setPreviewLoading(true);
-    void previewTournamentEmailRecipients(tournamentId, audience).then(
-      (result) => {
-        if (cancelled) return;
-        if ("success" in result && result.success) {
-          setRecipientCount(result.recipientCount);
-          setSkippedNoCaptainCount(result.skippedNoCaptainCount);
-          setSkippedTeams(result.skippedNoCaptainTeamNames);
-        } else {
-          setRecipientCount(0);
-          setSkippedNoCaptainCount(0);
-          setSkippedTeams([]);
+    const timer = window.setTimeout(() => {
+      setPreviewLoading(true);
+      void previewTournamentEmailRecipients(tournamentId, audience).then(
+        (result) => {
+          if (cancelled) return;
+          if ("success" in result && result.success) {
+            setRecipientCount(result.recipientCount);
+            setSkippedNoCaptainCount(result.skippedNoCaptainCount);
+            setSkippedTeams(result.skippedNoCaptainTeamNames);
+          } else {
+            setRecipientCount(0);
+            setSkippedNoCaptainCount(0);
+            setSkippedTeams([]);
+          }
+          setPreviewLoading(false);
         }
-        setPreviewLoading(false);
-      }
-    );
+      );
+    }, 0);
+
     return () => {
       cancelled = true;
+      window.clearTimeout(timer);
     };
   }, [audience, tournamentId, canEdit]);
 
