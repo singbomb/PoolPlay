@@ -93,6 +93,17 @@ function asIsoString(value: Date | string | null): string | null {
   return value == null ? null : new Date(value).toISOString();
 }
 
+export function buildPublicRegistrationAvailability(
+  source: PublicTournamentProjectionSource
+): PublicTournamentProjection["registrationAvailability"] {
+  return {
+    capacity: source.tournament.registrationCapacity,
+    deadline: asIsoString(source.tournament.registrationDeadline),
+    registeredCount: source.registrationAvailability.registeredCount,
+    waitlistCount: source.registrationAvailability.waitlistCount,
+  };
+}
+
 function toPublicMatch(
   match: PublicSourceMatch,
   kind: PublicMatchView["kind"],

@@ -18,7 +18,7 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import { Clock, X } from "lucide-react";
@@ -137,14 +137,6 @@ export function MatchStartTimeEditor({
     minutesToEntry(selectedMinutes)
   );
 
-  // Reset the form to the current value whenever the popover opens.
-  useEffect(() => {
-    if (open) {
-      setEntry(minutesToEntry(selectedMinutes));
-      setError(null);
-    }
-  }, [open, selectedMinutes]);
-
   /** Combine the anchor date (existing day or tournament date) with a time. */
   function buildIso(totalMinutes: number): string {
     const anchor = scheduledTime ? new Date(scheduledTime) : null;
@@ -194,7 +186,16 @@ export function MatchStartTimeEditor({
     "w-12 rounded-md border bg-background py-1.5 text-center text-2xl font-semibold tabular-nums tracking-tight outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/40";
 
   return (
-    <Popover open={open} onOpenChange={setOpen}>
+    <Popover
+      open={open}
+      onOpenChange={(nextOpen) => {
+        if (nextOpen) {
+          setEntry(minutesToEntry(selectedMinutes));
+          setError(null);
+        }
+        setOpen(nextOpen);
+      }}
+    >
       <PopoverTrigger
         render={
           <button

@@ -9,6 +9,7 @@
  */
 
 import { isTournamentArchived } from "@/lib/tournament-status";
+import type { PublicRegistrationAvailability } from "./public-projection";
 
 export interface PublicTournamentRefreshPolicy {
   intervalMs: number | null;
@@ -35,10 +36,14 @@ export function publicTournamentRefreshPolicy({
   hasLiveMatch,
   status,
   archived,
+  registrationDeadline = null,
+  now = "",
 }: {
   hasLiveMatch: boolean;
   status: string;
   archived: boolean;
+  registrationDeadline?: string | null;
+  now?: string;
 }): PublicTournamentRefreshPolicy {
   if (hasLiveMatch) {
     return {
@@ -52,10 +57,60 @@ export function publicTournamentRefreshPolicy({
       label: "Final results · checks for corrections every 5 minutes",
     };
   }
+  const deadlineInterval = registrationDeadlineRefreshInterval(
+    status,
+    registrationDeadline,
+    now
+  );
+  if (deadlineInterval != null && deadlineInterval < 60_000) {
+    return {
+      intervalMs: deadlineInterval,
+      label: "Registration deadline · refreshes at closing time",
+    };
+  }
   return {
     intervalMs: 60_000,
     label: "Checks for updates every minute",
   };
+}
+
+export function registrationPresentationOpen(
+  status: string,
+  deadline: string | null,
+  now: string
+): boolean {
+  if (status !== "registration_open") return false;
+  if (deadline == null) return true;
+  const deadlineMs = Date.parse(deadline);
+  const nowMs = Date.parse(now);
+  return (
+    Number.isFinite(deadlineMs) &&
+    Number.isFinite(nowMs) &&
+    nowMs < deadlineMs
+  );
+}
+
+export function registrationAvailabilityOpen(
+  status: string,
+  availability: Pick<PublicRegistrationAvailability, "deadline"> | null | undefined,
+  now: string
+): boolean {
+  return registrationPresentationOpen(
+    status,
+    availability?.deadline ?? null,
+    now
+  );
+}
+
+function registrationDeadlineRefreshInterval(
+  status: string,
+  deadline: string | null,
+  now: string
+): number | null {
+  if (status !== "registration_open" || deadline == null) return null;
+  const remainingMs = Date.parse(deadline) - Date.parse(now);
+  if (!Number.isFinite(remainingMs) || remainingMs <= 0) return null;
+  return Math.max(1, Math.floor(remainingMs / 1.1));
 }
 
 export function publicTournamentLifecycle({
@@ -63,11 +118,15 @@ export function publicTournamentLifecycle({
   status,
   hasLiveMatch,
   today,
+  registrationDeadline = null,
+  now = "",
 }: {
   date: string;
   status: string;
   hasLiveMatch: boolean;
   today: string;
+  registrationDeadline?: string | null;
+  now?: string;
 }): PublicTournamentLifecycle {
   if (today.length === 0) {
     return {
@@ -82,11 +141,15 @@ export function publicTournamentLifecycle({
   return {
     resolved: true,
     archived,
-    canRegister: !archived && status === "registration_open",
+    canRegister:
+      !archived &&
+      registrationPresentationOpen(status, registrationDeadline, now),
     refreshPolicy: publicTournamentRefreshPolicy({
       hasLiveMatch,
       status,
       archived,
+      registrationDeadline,
+      now,
     }),
   };
 }

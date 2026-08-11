@@ -70,6 +70,8 @@ function expectedDataType(column: {
   enumName?: string;
 }): Pick<ExpectedColumn, "dataType" | "udtName"> {
   switch (column.columnType) {
+    case "PgBigSerial53":
+      return { dataType: "bigint" };
     case "PgBoolean":
       return { dataType: "boolean" };
     case "PgDateString":

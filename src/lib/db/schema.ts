@@ -1,5 +1,5 @@
 /*
- * PoolPlay - Collegiate club volleyball tournament hub
+ * ShootSet - Collegiate club volleyball tournament hub
  * Copyright (C) 2026 Andrew Chang
  * 
  * This program is free software: you can redistribute it and/or modify
@@ -22,6 +22,7 @@ import {
   text,
   timestamp,
   integer,
+  bigserial,
   pgEnum,
   date,
   primaryKey,
@@ -53,6 +54,13 @@ export const registrationStatusEnum = pgEnum("registration_status", [
   "pending",
   "confirmed",
   "checked_in",
+]);
+
+export const waitlistEntryStatusEnum = pgEnum("waitlist_entry_status", [
+  "waiting",
+  "promoted",
+  "withdrawn",
+  "removed",
 ]);
 
 export const waiverCompletionMethodEnum = pgEnum("waiver_completion_method", [
@@ -213,6 +221,42 @@ export const users = pgTable("users", {
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
 });
 
+export const authRateLimits = pgTable(
+  "auth_rate_limits",
+  {
+    keyHash: text("key_hash").notNull(),
+    scope: text("scope").notNull(),
+    attempts: integer("attempts").default(1).notNull(),
+    windowExpiresAt: timestamp("window_expires_at", {
+      withTimezone: true,
+      mode: "date",
+    }).notNull(),
+    updatedAt: timestamp("updated_at", {
+      withTimezone: true,
+      mode: "date",
+    })
+      .defaultNow()
+      .notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.keyHash, t.scope] })]
+);
+
+export const accountDeletionRequests = pgTable("account_deletion_requests", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  authId: text("auth_id").notNull(),
+  requestedAt: timestamp("requested_at", {
+    withTimezone: true,
+    mode: "date",
+  })
+    .defaultNow()
+    .notNull(),
+  completedAt: timestamp("completed_at", {
+    withTimezone: true,
+    mode: "date",
+  }),
+  lastError: text("last_error"),
+});
+
 export const schools = pgTable("schools", {
   id: uuid("id").primaryKey().defaultRandom(),
   name: text("name").notNull(),
@@ -286,18 +330,24 @@ export const teams = pgTable("teams", {
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
 });
 
-export const teamMembers = pgTable("team_members", {
-  id: uuid("id").primaryKey().defaultRandom(),
-  teamId: uuid("team_id")
-    .references(() => teams.id, { onDelete: "cascade" })
-    .notNull(),
-  userId: uuid("user_id")
-    .references(() => users.id, { onDelete: "cascade" })
-    .notNull(),
-  role: teamMemberRoleEnum("role").default("player").notNull(),
-  jerseyNumber: integer("jersey_number"),
-  createdAt: timestamp("created_at").defaultNow().notNull(),
-});
+export const teamMembers = pgTable(
+  "team_members",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    teamId: uuid("team_id")
+      .references(() => teams.id, { onDelete: "cascade" })
+      .notNull(),
+    userId: uuid("user_id")
+      .references(() => users.id, { onDelete: "cascade" })
+      .notNull(),
+    role: teamMemberRoleEnum("role").default("player").notNull(),
+    jerseyNumber: integer("jersey_number"),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+  },
+  (t) => [
+    uniqueIndex("team_members_team_user_unique").on(t.teamId, t.userId),
+  ]
+);
 
 export const tournaments = pgTable("tournaments", {
   id: uuid("id").primaryKey().defaultRandom(),
@@ -318,6 +368,10 @@ export const tournaments = pgTable("tournaments", {
   location: text("location").notNull(),
   address: text("address"),
   status: tournamentStatusEnum("status").default("draft").notNull(),
+  registrationCapacity: integer("registration_capacity"),
+  registrationDeadline: timestamp("registration_deadline", {
+    withTimezone: true,
+  }),
   /** Set / scoring rules used for every match in this tournament. */
   matchFormat: matchFormatEnum("match_format")
     .default("two_with_tiebreak")
@@ -402,7 +456,12 @@ export const tournaments = pgTable("tournaments", {
   paymentOtherInstructions: text("payment_other_instructions"),
   createdAt: timestamp("created_at").defaultNow().notNull(),
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
-});
+}, (t) => [
+  check(
+    "tournaments_registration_capacity_positive",
+    sql`${t.registrationCapacity} IS NULL OR ${t.registrationCapacity} > 0`
+  ),
+]);
 
 export const divisions = pgTable(
   "divisions",
@@ -462,6 +521,87 @@ export const registrations = pgTable(
       t.tournamentId
     ),
     check("registrations_revision_nonnegative", sql`${t.revision} >= 0`),
+  ]
+);
+
+export const tournamentWaitlistEntries = pgTable(
+  "tournament_waitlist_entries",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    tournamentId: uuid("tournament_id")
+      .references(() => tournaments.id, { onDelete: "cascade" })
+      .notNull(),
+    teamId: uuid("team_id")
+      .references(() => teams.id, { onDelete: "cascade" })
+      .notNull(),
+    queuePosition: bigserial("queue_position", { mode: "number" }).notNull(),
+    requestedByUserId: uuid("requested_by_user_id").references(
+      () => users.id,
+      { onDelete: "set null" }
+    ),
+    requestOperationId: uuid("request_operation_id").notNull(),
+    status: waitlistEntryStatusEnum("status").default("waiting").notNull(),
+    requestedAt: timestamp("requested_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    resolvedAt: timestamp("resolved_at", { withTimezone: true }),
+    resolvedByUserId: uuid("resolved_by_user_id").references(
+      () => users.id,
+      { onDelete: "set null" }
+    ),
+    resolutionOperationId: uuid("resolution_operation_id"),
+    registrationId: uuid("registration_id").references(() => registrations.id, {
+      onDelete: "set null",
+    }),
+  },
+  (t) => [
+    uniqueIndex("tournament_waitlist_entries_waiting_team_unique")
+      .on(t.tournamentId, t.teamId)
+      .where(sql`${t.status} = 'waiting'`),
+    index("tournament_waitlist_entries_fifo_idx")
+      .on(t.tournamentId, t.queuePosition)
+      .where(sql`${t.status} = 'waiting'`),
+    index("tournament_waitlist_entries_team_id_idx").on(t.teamId),
+    index("tournament_waitlist_entries_requested_by_user_id_idx").on(
+      t.requestedByUserId
+    ),
+    index("tournament_waitlist_entries_resolved_by_user_id_idx").on(
+      t.resolvedByUserId
+    ),
+    uniqueIndex("tournament_waitlist_entries_request_operation_unique").on(
+      t.tournamentId,
+      t.teamId,
+      t.requestOperationId
+    ),
+    uniqueIndex("tournament_waitlist_entries_resolution_operation_unique")
+      .on(t.tournamentId, t.resolutionOperationId)
+      .where(sql`${t.resolutionOperationId} IS NOT NULL`),
+    uniqueIndex("tournament_waitlist_entries_registration_unique")
+      .on(t.registrationId)
+      .where(sql`${t.registrationId} IS NOT NULL`),
+    check(
+      "tournament_waitlist_entries_resolution_consistent",
+      sql`
+        (
+          ${t.status} = 'waiting'
+          AND ${t.resolvedAt} IS NULL
+          AND ${t.resolvedByUserId} IS NULL
+          AND ${t.resolutionOperationId} IS NULL
+          AND ${t.registrationId} IS NULL
+        )
+        OR (
+          ${t.status} = 'promoted'
+          AND ${t.resolvedAt} IS NOT NULL
+          AND ${t.resolutionOperationId} IS NOT NULL
+        )
+        OR (
+          ${t.status} IN ('withdrawn', 'removed')
+          AND ${t.resolvedAt} IS NOT NULL
+          AND ${t.resolutionOperationId} IS NOT NULL
+          AND ${t.registrationId} IS NULL
+        )
+      `
+    ),
   ]
 );
 

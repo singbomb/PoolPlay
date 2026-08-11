@@ -125,36 +125,33 @@ export function SchoolSearchGrid({ hasSchools }: { hasSchools: boolean }) {
   );
 
   useEffect(() => {
-    if (!hasSearchCriteria) {
-      setResults([]);
-      setTotal(0);
-      setError(null);
-      setLoading(false);
-      return;
-    }
+    if (!hasSearchCriteria) return;
 
     let cancelled = false;
-    setLoading(true);
-    setError(null);
+    const timer = window.setTimeout(() => {
+      setLoading(true);
+      setError(null);
 
-    void searchSchoolsForDiscovery({ ...searchInput, offset: 0 }).then(
-      (response) => {
-        if (cancelled) return;
-        if ("error" in response) {
-          setError(response.error);
-          setResults([]);
-          setTotal(0);
-        } else {
-          setResults(response.schools);
-          setTotal(response.total);
-          setError(null);
+      void searchSchoolsForDiscovery({ ...searchInput, offset: 0 }).then(
+        (response) => {
+          if (cancelled) return;
+          if ("error" in response) {
+            setError(response.error);
+            setResults([]);
+            setTotal(0);
+          } else {
+            setResults(response.schools);
+            setTotal(response.total);
+            setError(null);
+          }
+          setLoading(false);
         }
-        setLoading(false);
-      }
-    );
+      );
+    }, 0);
 
     return () => {
       cancelled = true;
+      window.clearTimeout(timer);
     };
   }, [hasSearchCriteria, searchKey, searchInput]);
 

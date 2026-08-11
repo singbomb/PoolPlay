@@ -11,6 +11,7 @@
 import {
   and,
   asc,
+  count,
   eq,
   inArray,
   isNotNull,
@@ -26,9 +27,11 @@ import {
   matches,
   poolTeams,
   pools,
+  registrations,
   schools,
   sets,
   teams,
+  tournamentWaitlistEntries,
   tournaments,
 } from "@/lib/db/schema";
 import type { PublicTournamentProjectionSource } from "./public-projection";
@@ -48,6 +51,8 @@ const publicTournamentColumns = {
   location: tournaments.location,
   address: tournaments.address,
   status: tournaments.status,
+  registrationCapacity: tournaments.registrationCapacity,
+  registrationDeadline: tournaments.registrationDeadline,
   gender: tournaments.gender,
   region: tournaments.region,
   matchFormat: tournaments.matchFormat,
@@ -271,13 +276,39 @@ async function loadSets(
     .orderBy(asc(sets.matchId), asc(sets.setNumber));
 }
 
+async function loadRegistrationAvailability(
+  tx: PublicReadTransaction,
+  tournamentId: string
+): Promise<PublicTournamentProjectionSource["registrationAvailability"]> {
+  const [[registered], [waiting]] = await Promise.all([
+    tx
+      .select({ value: count(registrations.id) })
+      .from(registrations)
+      .where(eq(registrations.tournamentId, tournamentId)),
+    tx
+      .select({ value: count(tournamentWaitlistEntries.id) })
+      .from(tournamentWaitlistEntries)
+      .where(
+        and(
+          eq(tournamentWaitlistEntries.tournamentId, tournamentId),
+          eq(tournamentWaitlistEntries.status, "waiting")
+        )
+      ),
+  ]);
+  return {
+    registeredCount: registered?.value ?? 0,
+    waitlistCount: waiting?.value ?? 0,
+  };
+}
+
 export async function loadPublicProjectionSource(
   tx: PublicReadTransaction,
   tournament: PublicTournamentRow
 ): Promise<PublicTournamentProjectionSource> {
-  const [hostSchool, divisionRows] = await Promise.all([
+  const [hostSchool, divisionRows, registrationAvailability] = await Promise.all([
     loadHostSchool(tx, tournament.hostSchoolId),
     loadReleasedDivisions(tx, tournament.id),
+    loadRegistrationAvailability(tx, tournament.id),
   ]);
   const divisionIds = divisionRows.map((division) => division.id);
   const [poolRows, bracketRows] = await Promise.all([
@@ -307,5 +338,6 @@ export async function loadPublicProjectionSource(
     teams: teamRows,
     courts: courtRows,
     sets: setRows,
+    registrationAvailability,
   };
 }

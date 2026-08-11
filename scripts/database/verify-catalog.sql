@@ -41,6 +41,7 @@ BEGIN
       ('tournament_chat_read_cursors'),
       ('tournament_email_sends'),
       ('tournament_waivers'),
+      ('tournament_waitlist_entries'),
       ('tournaments'),
       ('users'),
       ('waiver_completions')
@@ -214,8 +215,14 @@ BEGIN
       ('school_members_one_president_per_school'),
       ('school_members_school_user_unique'),
       ('sets_match_set_number_unique'),
+      ('team_members_team_user_unique'),
       ('teams_name_university_gender_unique'),
       ('teams_slug_unique'),
+      ('tournament_waitlist_entries_fifo_idx'),
+      ('tournament_waitlist_entries_registration_unique'),
+      ('tournament_waitlist_entries_request_operation_unique'),
+      ('tournament_waitlist_entries_resolution_operation_unique'),
+      ('tournament_waitlist_entries_waiting_team_unique'),
       ('tournaments_slug_unique')
   ) AS expected(name)
   WHERE to_regclass(format('public.%I', expected.name)) IS NULL;
@@ -248,6 +255,11 @@ BEGIN
         'registration_payments_terminal_metadata_consistent'
       ),
       ('registrations', 'registrations_revision_nonnegative'),
+      (
+        'tournament_waitlist_entries',
+        'tournament_waitlist_entries_resolution_consistent'
+      ),
+      ('tournaments', 'tournaments_registration_capacity_positive'),
       ('tournaments', 'tournaments_bracket_count_check')
   ) AS expected(table_name, constraint_name)
   WHERE NOT EXISTS (
@@ -413,6 +425,36 @@ BEGIN
     RAISE EXCEPTION 'The bracket tournament ownership guard is missing or unsafe';
   END IF;
 
+  IF NOT EXISTS (
+    SELECT 1
+    FROM pg_proc procedure
+    JOIN pg_namespace namespace ON namespace.oid = procedure.pronamespace
+    WHERE namespace.nspname = 'app_private'
+      AND procedure.proname = 'enforce_waitlist_registration_ownership'
+      AND pg_get_userbyid(procedure.proowner) = 'postgres'
+      AND NOT procedure.prosecdef
+      AND procedure.proconfig @> ARRAY['search_path=""']::text[]
+      AND NOT EXISTS (
+        SELECT 1
+        FROM aclexplode(
+          coalesce(
+            procedure.proacl,
+            acldefault('f', procedure.proowner)
+          )
+        ) privilege
+        WHERE privilege.grantee = 0
+          AND privilege.privilege_type = 'EXECUTE'
+      )
+      AND NOT has_function_privilege('anon', procedure.oid, 'EXECUTE')
+      AND NOT has_function_privilege(
+        'authenticated',
+        procedure.oid,
+        'EXECUTE'
+      )
+  ) THEN
+    RAISE EXCEPTION 'The waitlist registration ownership guard is unsafe';
+  END IF;
+
   IF EXISTS (
     SELECT 1
     FROM (
@@ -486,6 +528,58 @@ BEGIN
       AND procedure.proname = 'enforce_bracket_match_edge_acyclic'
   ) THEN
     RAISE EXCEPTION 'The bracket edge serialization trigger is missing or changed';
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1
+    FROM pg_trigger trigger_row
+    JOIN pg_proc procedure ON procedure.oid = trigger_row.tgfoid
+    JOIN pg_namespace namespace ON namespace.oid = procedure.pronamespace
+    WHERE trigger_row.tgrelid =
+      'public.tournament_waitlist_entries'::regclass
+      AND trigger_row.tgname =
+        'tournament_waitlist_entries_enforce_registration_ownership'
+      AND NOT trigger_row.tgisinternal
+      AND trigger_row.tgenabled = 'O'
+      AND trigger_row.tgconstraint = 0
+      AND trigger_row.tgtype = 23
+      AND (
+        SELECT array_agg(attribute.attname ORDER BY target.ordinality)
+        FROM unnest(trigger_row.tgattr::smallint[])
+          WITH ORDINALITY AS target(attnum, ordinality)
+        JOIN pg_attribute attribute
+          ON attribute.attrelid = trigger_row.tgrelid
+          AND attribute.attnum = target.attnum
+      ) = ARRAY['registration_id', 'tournament_id', 'team_id']::name[]
+      AND namespace.nspname = 'app_private'
+      AND procedure.proname = 'enforce_waitlist_registration_ownership'
+  ) THEN
+    RAISE EXCEPTION 'The waitlist registration ownership trigger is missing';
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1
+    FROM pg_trigger trigger_row
+    JOIN pg_proc procedure ON procedure.oid = trigger_row.tgfoid
+    JOIN pg_namespace namespace ON namespace.oid = procedure.pronamespace
+    WHERE trigger_row.tgrelid = 'public.registrations'::regclass
+      AND trigger_row.tgname = 'registrations_enforce_waitlist_ownership'
+      AND NOT trigger_row.tgisinternal
+      AND trigger_row.tgenabled = 'O'
+      AND trigger_row.tgconstraint = 0
+      AND trigger_row.tgtype = 19
+      AND (
+        SELECT array_agg(attribute.attname ORDER BY target.ordinality)
+        FROM unnest(trigger_row.tgattr::smallint[])
+          WITH ORDINALITY AS target(attnum, ordinality)
+        JOIN pg_attribute attribute
+          ON attribute.attrelid = trigger_row.tgrelid
+          AND attribute.attnum = target.attnum
+      ) = ARRAY['tournament_id', 'team_id']::name[]
+      AND namespace.nspname = 'app_private'
+      AND procedure.proname = 'enforce_waitlist_registration_ownership'
+  ) THEN
+    RAISE EXCEPTION 'The registration parent ownership trigger is missing';
   END IF;
 
   IF NOT EXISTS (

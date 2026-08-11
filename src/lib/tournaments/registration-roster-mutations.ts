@@ -29,7 +29,7 @@ import { syncManyDivisionPools } from "@/lib/tournaments/division-pools";
 type DbClient = typeof db;
 type LockedTournament = typeof tournaments.$inferSelect;
 
-async function lockTournament(
+export async function lockTournament(
   client: DbClient,
   tournamentId: string
 ): Promise<LockedTournament> {
@@ -50,7 +50,7 @@ async function lockTournament(
   return tournament;
 }
 
-async function actorIsOrganizer(
+export async function actorIsOrganizer(
   client: DbClient,
   tournament: LockedTournament,
   actorUserId: string
@@ -89,7 +89,7 @@ async function actorIsOrganizer(
   return officer != null;
 }
 
-function validateRosterStage(
+export function validateRosterStage(
   tournament: LockedTournament,
   mode: "edit" | "withdraw"
 ): void {
